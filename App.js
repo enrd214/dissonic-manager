@@ -65,7 +65,9 @@ const keyStore = {
       : AsyncStorage.setItem('jawa-key', v),
 };
 
-const KEY = 'panda-v1';
+const KEY = 'manager-v1';
+// Where earlier versions saved data. Read once to carry it over, and left in place as a safety copy.
+const LEGACY_KEY = 'panda-v1';
 let hapticsOn = true;
 const tick = () => hapticsOn && Haptics.selectionAsync();
 const bump = () =>
@@ -105,6 +107,13 @@ const EXP_CATS = [
 ];
 const FREQ = { none: 'One-time', weekly: 'Weekly', monthly: 'Monthly', quarterly: 'Every 3 months', yearly: 'Yearly' };
 const STEP = { monthly: 1, quarterly: 3, yearly: 12 };
+const PLATFORMS = ['Jawa', 'eBay', 'Facebook Marketplace', 'OfferUp', 'Local sale', 'Other'];
+// Default fee for each platform. Jawa falls back to the older single default-fee setting.
+const platformFees = (prefs) => ({
+  ...Object.fromEntries(PLATFORMS.map((p) => [p, { fee: '', feeType: '%' }])),
+  Jawa: { fee: prefs.fee ?? '', feeType: prefs.feeType || '%' },
+  ...(prefs.platformFees || {}),
+});
 const PER_MONTH = { none: 0, weekly: 52 / 12, monthly: 1, quarterly: 1 / 3, yearly: 1 / 12 };
 const noon = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12).getTime();
 const fmtDate = (t) => new Date(t).toLocaleDateString('default', { month: 'short', day: 'numeric', year: 'numeric' });
@@ -329,6 +338,10 @@ const EMPTY = {
     fee: '12',
     feeType: '%',
     shipping: '',
+    platform: 'Jawa',
+    platformFees: null,
+    autoBackup: true,
+    lastAutoBackupDay: null,
   },
 };
 
@@ -352,9 +365,13 @@ export default function App() {
   };
   const scheme = useColorScheme();
   const [edit, setEdit] = useState(null);
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
-    AsyncStorage.getItem(KEY).then((s) => {
+    AsyncStorage.getItem(KEY).then(async (current) => {
+      const s = current ?? (await AsyncStorage.getItem(LEGACY_KEY));
+      if (s && !current) AsyncStorage.setItem(KEY, s);
+      setLoaded(true);
       if (s) {
         const parsed = JSON.parse(s);
         let mergedInventory = parsed.inventory || parsed.parts || [];
@@ -476,8 +493,8 @@ export default function App() {
   };
 
   const prefs = { ...EMPTY.settings, ...(data.settings || {}) };
-  const newBuildFee = prefs.fee === '' ? EMPTY.settings.fee : prefs.fee;
-  const newBuildFeeType = prefs.fee === '' ? EMPTY.settings.feeType : (prefs.feeType || EMPTY.settings.feeType);
+  const fees = platformFees(prefs);
+  const defaultPlatform = PLATFORMS.includes(prefs.platform) ? prefs.platform : 'Jawa';
   const dark =
     prefs.theme === 'system' ? scheme === 'dark' : prefs.theme === 'dark';
   const s = makeStyles(dark ? DARK : LIGHT);
@@ -485,6 +502,14 @@ export default function App() {
   hapticsOn = prefs.haptics !== false;
   const staleLimit = prefs.staleDays == null || prefs.staleDays === '' ? 30 : n(prefs.staleDays);
   useEffect(() => { syncReminders(data.expenses || [], !!prefs.reminders); }, [data.expenses, prefs.reminders]);
+  // Daily on-device backup, once the saved data has loaded
+  useEffect(() => {
+    if (!loaded || prefs.autoBackup === false) return;
+    const today = dateInput(new Date());
+    const hasData = data.builds.length + (data.inventory || []).length + (data.expenses || []).length > 0;
+    if (!hasData || prefs.lastAutoBackupDay === today) return;
+    if (writeAutoBackup(data)) save({ ...data, settings: { ...prefs, lastAutoBackupDay: today } });
+  }, [loaded, data]);
 
   const setPrefs = (patch) =>
     save({ ...data, settings: { ...prefs, ...patch } });
@@ -493,7 +518,7 @@ export default function App() {
 
   const newRec = (kind) =>
     kind === 'builds'
-      ? { parts: {}, sell: { fee: newBuildFee, feeType: newBuildFeeType, shipping: prefs.shipping } }
+      ? { parts: {}, sell: { platform: defaultPlatform, fee: fees[defaultPlatform].fee, feeType: fees[defaultPlatform].feeType, shipping: prefs.shipping } }
       : { status: 'In Stock', quantity: '1' };
   const openNew = (kind) => setEdit({ kind, rec: newRec(kind) });
   const goTab = (k, filter) => {
@@ -546,6 +571,7 @@ export default function App() {
             `${CATS.filter((c) => r.parts?.[c]?.name).length}/${CATS.length} parts`,
             `${money(buildTotal(r))} cost`,
             statusOf(r) === 'Sold' && r.soldAt ? `Sold ${fmtDate(r.soldAt)}` : null,
+            ['Listed', 'Sold'].includes(statusOf(r)) && r.sell?.platform ? r.sell.platform : null,
             ageMeta(buildAge(r)),
             r.sku ? { text: r.sku, tone: 'faint' } : null,
           ]}
@@ -596,7 +622,7 @@ export default function App() {
 
       {expEdit && <ExpenseEditor rec={expEdit} builds={data.builds} dark={dark} styles={s} onSave={saveExpense} onDelete={deleteExpense} onClose={() => setExpEdit(null)} />}
       {showProfit && <ProfitBreakdown builds={data.builds} expenses={data.expenses || []} styles={s} onClose={() => setShowProfit(false)} />}
-      {showOffer && <MaxOffer prefs={prefs} styles={s} onClose={() => setShowOffer(false)} />}
+      {showOffer && <MaxOffer prefs={prefs} fee={fees[defaultPlatform]} styles={s} onClose={() => setShowOffer(false)} />}
       {showSettings && (
         <SettingsScreen
           data={data}
@@ -614,6 +640,7 @@ export default function App() {
         <BuildEditor
           rec={edit.rec}
           inventoryParts={data.inventory || []}
+          fees={fees}
           styles={s}
           onClose={() => setEdit(null)}
           onSave={saveBuild}
@@ -969,6 +996,10 @@ function SettingsScreen({
   const [range, setRange] = useState('year');
   const [ebayText, setEbayText] = useState('');
   const [showEbayModal, setShowEbayModal] = useState(false);
+  const [showFees, setShowFees] = useState(false);
+  const [autoList, setAutoList] = useState(null);
+  const fees = platformFees(st);
+  const setPlatformFee = (p, patch) => onChange({ platformFees: { ...fees, [p]: { ...fees[p], ...patch } } });
 
   useEffect(() => {
     keyStore.get().then((k) => k && setKey(k));
@@ -1100,11 +1131,45 @@ function SettingsScreen({
     }
     onChange({ reminders: v });
   };
+  // Saves a .json file you can keep in Files, iCloud Drive or send anywhere
   const exportBackup = async () => {
+    const json = JSON.stringify(data);
+    let res = null;
     try {
-      const res = await Share.share({ message: JSON.stringify(data) });
-      if (res.action === Share.sharedAction) onChange({ lastBackupAt: Date.now() });
-    } catch (e) {}
+      const f = new FS.File(FS.Paths.cache, `build-manager-backup-${dateInput(new Date())}.json`);
+      if (f.exists) f.delete();
+      f.create();
+      f.writeSync(json);
+      res = await Share.share({ url: f.uri });
+    } catch (e) {
+      try { res = await Share.share({ message: json }); } catch (e2) {}
+    }
+    if (res && res.action === Share.sharedAction) onChange({ lastBackupAt: Date.now() });
+  };
+  const restoreFromText = (text, after) => {
+    try {
+      const d = JSON.parse(text);
+      if (!Array.isArray(d.builds)) throw new Error('not a backup');
+      Alert.alert('Replace all data?', `This backup has ${d.builds.length} builds and ${(d.inventory || []).length} parts. Everything in the app now is replaced.`, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Restore', style: 'destructive', onPress: () => { onRestore(d); after && after(); } },
+      ]);
+    } catch (e) {
+      Alert.alert('Not a backup', 'That is not a Build Manager backup. Pick a .json file saved from Backup in Settings.');
+    }
+  };
+  const restoreFromFile = async () => {
+    if (!DocPicker) return Alert.alert('Restore needs expo-document-picker', 'Add expo-document-picker to your dependencies, then try again.');
+    try {
+      const res = await DocPicker.getDocumentAsync({ type: ['application/json', 'text/plain', '*/*'], copyToCacheDirectory: true, multiple: false });
+      if (res.canceled) return;
+      const uri = res.assets[0].uri;
+      let text;
+      try { text = await new FS.File(uri).text(); } catch (e) { text = await (await fetch(uri)).text(); }
+      restoreFromText(text);
+    } catch (e) {
+      Alert.alert('Could not open file', String(e.message || e));
+    }
   };
   const importXlsx = async () => {
     if (!DocPicker || !XLSX) return Alert.alert('Import needs two packages', 'Add expo-document-picker and xlsx to your Snack dependencies, then try again.');
@@ -1117,13 +1182,13 @@ function SettingsScreen({
       const wb = XLSX.read(bytes, { type: 'array' });
       const sheets = {};
       wb.SheetNames.forEach((nm) => { sheets[nm] = XLSX.utils.sheet_to_json(wb.Sheets[nm], { header: 1, defval: null, raw: true }); });
-      const parsed = parsePandaExport(sheets);
-      if (!parsed.builds.length && !parsed.inventory.length) throw new Error('No Panda Manager sheets (Builds Summary, Builds Detail, Parts Inventory) were found in that file.');
+      const parsed = parseDesktopExport(sheets);
+      if (!parsed.builds.length && !parsed.inventory.length) throw new Error('That file has none of the expected sheets: Builds Summary, Builds Detail or Parts Inventory.');
       const done = (mode) => {
         onRestore(applyImport(data, parsed, mode));
-        Alert.alert('Imported', `${parsed.builds.length} builds and ${parsed.inventory.length} parts from Panda Manager.${parsed.notes.length ? '\n\n' + parsed.notes.join('\n') : ''}`);
+        Alert.alert('Imported', `${parsed.builds.length} builds and ${parsed.inventory.length} parts.${parsed.notes.length ? '\n\n' + parsed.notes.join('\n') : ''}`);
       };
-      Alert.alert('Import from Panda Manager', `Found ${parsed.builds.length} builds and ${parsed.inventory.length} parts. Importing the same file twice won't create duplicates.`, [
+      Alert.alert('Import spreadsheet', `Found ${parsed.builds.length} builds and ${parsed.inventory.length} parts. Importing the same file twice won't create duplicates.`, [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Add to my data', onPress: () => done('merge') },
         { text: 'Replace my data', style: 'destructive', onPress: () => done('replace') },
@@ -1132,29 +1197,7 @@ function SettingsScreen({
       Alert.alert('Could not import', String(e.message || e));
     }
   };
-  const doRestore = () => {
-    try {
-      const d = JSON.parse(paste);
-      if (!Array.isArray(d.builds)) throw new Error('not a Manager backup');
-      Alert.alert(
-        'Replace all data?',
-        'This overwrites everything in the app with the backup.',
-        [
-          { text: 'Cancel', style: 'cancel' },
-          {
-            text: 'Restore',
-            style: 'destructive',
-            onPress: () => {
-              onRestore(d);
-              setPaste(null);
-            },
-          },
-        ]
-      );
-    } catch (e) {
-      Alert.alert('Invalid backup', 'That text is not a Manager backup.');
-    }
-  };
+  const doRestore = () => restoreFromText(paste, () => setPaste(null));
 
   const backupText = st.lastBackupAt
     ? `Last backup ${daysSince(st.lastBackupAt) === 0 ? 'today' : daysSince(st.lastBackupAt) + ' days ago'}`
@@ -1180,15 +1223,11 @@ function SettingsScreen({
           <Section title="Defaults for new builds" styles={s}>
             <Group styles={s}>
               <Row
-                title="Fees"
-                right={
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                    {smallInput(String(st.fee ?? ''), (t) => onChange({ fee: t }), st.feeType === '%' ? '0' : '$0.00')}
-                    <Select compact value={st.feeType || '$'} options={[{ key: '$', label: 'Dollar amount ($)' }, { key: '%', label: 'Percent of sell price (%)' }]} selected={st.feeType || '$'} onPick={(k) => onChange({ feeType: k })} styles={s} align="right" />
-                  </View>
-                }
+                title="Platform"
+                right={<Select compact value={st.platform || 'Jawa'} options={PLATFORMS.map((p) => ({ key: p, label: p }))} selected={st.platform || 'Jawa'} onPick={(k) => onChange({ platform: k })} styles={s} align="right" />}
                 styles={s}
               />
+              <Row title="Platform fees" detail="Filled in when you pick a platform on a build." chevron onPress={() => setShowFees(true)} styles={s} />
               <Row title="Shipping" right={smallInput(String(st.shipping ?? ''), (t) => onChange({ shipping: t }), '$0.00')} styles={s} />
             </Group>
           </Section>
@@ -1223,7 +1262,7 @@ function SettingsScreen({
           <Section title="Import" styles={s}>
             <Group styles={s}>
               <Row title="eBay orders" detail="Paste Seller Hub CSV rows or order text." chevron onPress={() => setShowEbayModal(true)} styles={s} />
-              <Row title="Panda Manager file" detail="The .xlsx you exported on your PC." chevron onPress={importXlsx} styles={s} />
+              <Row title="Desktop spreadsheet" detail="The .xlsx exported from the Windows app." chevron onPress={importXlsx} styles={s} />
             </Group>
           </Section>
 
@@ -1241,8 +1280,13 @@ function SettingsScreen({
 
           <Section title="Backup" detail={backupText} styles={s}>
             <Group styles={s}>
-              <Row title="Export backup" tone="link" onPress={exportBackup} styles={s} />
-              <Row title={paste === null ? 'Restore from backup' : 'Hide restore'} tone="link" onPress={() => setPaste(paste === null ? '' : null)} styles={s} />
+              <Row title="Save backup file" detail="Keep it in Files, iCloud Drive or email it to yourself." tone="link" onPress={exportBackup} styles={s} />
+              <Row title="Restore from file" tone="link" onPress={restoreFromFile} styles={s} />
+            </Group>
+            <Group styles={s} style={{ marginTop: 12 }}>
+              <Row title="Daily backup on this phone" detail="Keeps the last 7 days. Lost if the app is deleted." right={<Switch value={st.autoBackup !== false} onValueChange={(v) => onChange({ autoBackup: v })} />} styles={s} />
+              <Row title="Restore a daily backup" chevron onPress={() => setAutoList(listAutoBackups())} styles={s} />
+              <Row title={paste === null ? 'Paste backup text' : 'Hide pasted backup'} detail={paste === null ? 'For backups saved as text by older versions.' : null} tone="link" onPress={() => setPaste(paste === null ? '' : null)} styles={s} />
             </Group>
             {paste !== null && (
               <View style={{ marginTop: 12 }}>
@@ -1256,6 +1300,59 @@ function SettingsScreen({
             )}
           </Section>
         </ScrollView>
+
+        {showFees && (
+          <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setShowFees(false)}>
+            <SafeAreaView style={s.root}>
+              <SheetHeader title="Platform fees" onDone={() => setShowFees(false)} doneLabel="Done" styles={s} />
+              <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+                <Group styles={s}>
+                  {PLATFORMS.map((p) => (
+                    <Row
+                      key={p}
+                      title={p}
+                      right={
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                          {smallInput(String(fees[p].fee ?? ''), (t) => setPlatformFee(p, { fee: t }), fees[p].feeType === '%' ? '0' : '$0.00')}
+                          <Select compact value={fees[p].feeType || '%'} options={[{ key: '$', label: 'Dollar amount ($)' }, { key: '%', label: 'Percent of sell price (%)' }]} selected={fees[p].feeType || '%'} onPick={(k) => setPlatformFee(p, { feeType: k })} styles={s} align="right" />
+                        </View>
+                      }
+                      styles={s}
+                    />
+                  ))}
+                </Group>
+                <Text style={s.fieldH}>Leave a fee blank to keep whatever the build already has.</Text>
+              </ScrollView>
+            </SafeAreaView>
+          </Modal>
+        )}
+
+        {autoList && (
+          <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setAutoList(null)}>
+            <SafeAreaView style={s.root}>
+              <SheetHeader title="Daily backups" onDone={() => setAutoList(null)} doneLabel="Done" styles={s} />
+              <ScrollView contentContainerStyle={s.sheetBody}>
+                {autoList.length === 0 ? (
+                  <Text style={s.emptyLine}>No daily backups yet. One is saved the first time you open the app each day.</Text>
+                ) : (
+                  <Group styles={s}>
+                    {autoList.map((b) => (
+                      <Row
+                        key={b.day}
+                        title={fmtDate(new Date(b.day + 'T12:00:00'))}
+                        tone="link"
+                        onPress={() => {
+                          try { restoreFromText(b.file.textSync(), () => setAutoList(null)); } catch (e) { Alert.alert('Could not read backup', String(e.message || e)); }
+                        }}
+                        styles={s}
+                      />
+                    ))}
+                  </Group>
+                )}
+              </ScrollView>
+            </SafeAreaView>
+          </Modal>
+        )}
 
         {showEbayModal && (
           <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setShowEbayModal(false)}>
@@ -1287,6 +1384,7 @@ function SettingsScreen({
 function BuildEditor({
   rec,
   inventoryParts = [],
+  fees = {},
   onClose,
   onSave,
   onDelete,
@@ -1350,12 +1448,25 @@ function BuildEditor({
               <Segmented options={BUILD_STATUSES.map((st) => [st, st])} value={statusOf(b)} onChange={(k) => setB({ ...b, status: k })} styles={s} />
             </Field>
 
+            <Field label="Platform" hint={b.sell?.platform ? null : 'Where it is listed or sold. Picking one fills in its fee.'} styles={s}>
+              <Select
+                value={b.sell?.platform || 'Choose a platform'}
+                options={PLATFORMS.map((p) => ({ key: p, label: p }))}
+                selected={b.sell?.platform}
+                onPick={(k) => {
+                  const f = fees[k];
+                  setB({ ...b, sell: { ...b.sell, platform: k, ...(f && f.fee !== '' ? { fee: f.fee, feeType: f.feeType } : {}) } });
+                }}
+                styles={s}
+              />
+            </Field>
+
             <Field label="Sell price" styles={s}>
               <TextInput style={[s.input, s.num]} placeholder="$0.00" placeholderTextColor={P.faint} keyboardType="decimal-pad" value={priceStr(b.sell?.price)} onChangeText={(t) => setSell('price', t)} />
             </Field>
 
             <View style={s.fieldRow}>
-              <Field label="Jawa fee" styles={s} style={{ flex: 1.2 }}>
+              <Field label="Fee" styles={s} style={{ flex: 1.2 }}>
                 <View style={s.fieldRow}>
                   <TextInput style={[s.input, s.num, { flex: 1 }]} placeholder={feeType === '%' ? '0' : '$0.00'} placeholderTextColor={P.faint} keyboardType="decimal-pad" value={priceStr(b.sell?.fee)} onChangeText={(t) => setSell('fee', t)} />
                   <Select compact value={feeType} options={[{ key: '$', label: 'Dollar amount ($)' }, { key: '%', label: 'Percent of sell price (%)' }]} selected={feeType} onPick={(k) => setSell('feeType', k)} styles={s} align="right" />
@@ -1614,6 +1725,32 @@ function ProfitBreakdown({ builds, expenses = [], styles: s, onClose }) {
             </Section>
           )}
 
+          {inP.length > 0 && (
+            <Section title="By platform" styles={s}>
+              <Group styles={s}>
+                {Object.entries(
+                  inP.reduce((acc, { b, r }) => {
+                    const k = b.sell?.platform || 'Not set';
+                    acc[k] = acc[k] || { count: 0, profit: 0 };
+                    acc[k].count += 1;
+                    acc[k].profit += r.profit;
+                    return acc;
+                  }, {})
+                )
+                  .sort((a, b) => b[1].profit - a[1].profit)
+                  .map(([k, v]) => (
+                    <View key={k} style={s.cell}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[s.cellT, k === 'Not set' && { color: P.sub }]}>{k}</Text>
+                        <Text style={s.cellD}>{v.count} sold</Text>
+                      </View>
+                      <Text style={[s.amount, { color: v.profit < 0 ? P.neg : P.pos }]}>{signed(v.profit)}</Text>
+                    </View>
+                  ))}
+              </Group>
+            </Section>
+          )}
+
           <Section title="Sold builds" detail={inP.length ? String(inP.length) : null} styles={s}>
             {inP.length === 0 ? (
               <Text style={s.emptyLine}>No builds sold this {mode}.</Text>
@@ -1638,10 +1775,10 @@ function ProfitBreakdown({ builds, expenses = [], styles: s, onClose }) {
 }
 
 // ---------- Max offer calculator ----------
-function MaxOffer({ prefs, styles: s, onClose }) {
+function MaxOffer({ prefs, fee: defaultFee, styles: s, onClose }) {
   const [sell, setSell] = useState('');
-  const [fee, setFee] = useState(String(prefs.fee ?? ''));
-  const [feeT, setFeeT] = useState(prefs.feeType || '$');
+  const [fee, setFee] = useState(String(defaultFee?.fee ?? prefs.fee ?? ''));
+  const [feeT, setFeeT] = useState(defaultFee?.feeType || prefs.feeType || '$');
   const [ship, setShip] = useState(String(prefs.shipping ?? ''));
   const [other, setOther] = useState('');
   const [tT, setTT] = useState('%');
@@ -1867,7 +2004,7 @@ function DetailsTab({ b, setB, styles: s }) {
   );
 }
 
-// ---- Import from the old Panda Manager (Windows) spreadsheet export ----
+// ---- Import from the Windows desktop app's spreadsheet export ----
 const OLD_CATS = { cpu: 'CPU', cooler: 'Cooler', mobo: 'MOBO', ram: 'RAM', storage: 'Storage', gpu: 'GPU', psu: 'PSU', case: 'Case', other: 'Etc.' };
 const oldCat = (c) => OLD_CATS[String(c || '').trim().toLowerCase()] || 'Etc.';
 const PM_SUMMARY_LABELS = ['total cost', 'extra costs', 'shipping out', 'listed price', 'sold price', 'profit'];
@@ -1897,7 +2034,7 @@ function pmAddSlot(parts, cat, name, price) {
 }
 
 // sheets = { 'Builds Summary': [[...rows]], 'Builds Detail': [[...]], 'Parts Inventory': [[...]] }
-function parsePandaExport(sheets) {
+function parseDesktopExport(sheets) {
   const notes = [];
   const builds = [];
   const byName = {};
@@ -2040,9 +2177,9 @@ function buildCsv(data, range) {
     .sort((a, b) => a.t - b.t);
   const sales = { gross: 0, cost: 0, fee: 0, ship: 0, loss: 0, profit: 0 };
   rows.push(csvRow(['SALES AND COST OF GOODS SOLD']));
-  rows.push(csvRow(['Date sold', 'SKU', 'Build', 'Gross receipts', 'COGS - parts', 'Platform/payment fees', 'Shipping/fulfillment', 'Refunds/losses', 'Build profit']));
+  rows.push(csvRow(['Date sold', 'SKU', 'Build', 'Sold on', 'Gross receipts', 'COGS - parts', 'Platform/payment fees', 'Shipping/fulfillment', 'Refunds/losses', 'Build profit']));
   sold.forEach(({ b, r, t }) => {
-    rows.push(csvRow([iso(t), b.sku, b.name, r.sp.toFixed(2), r.cost.toFixed(2), r.fee.toFixed(2), r.ship.toFixed(2), r.loss.toFixed(2), r.profit.toFixed(2)]));
+    rows.push(csvRow([iso(t), b.sku, b.name, b.sell?.platform || '', r.sp.toFixed(2), r.cost.toFixed(2), r.fee.toFixed(2), r.ship.toFixed(2), r.loss.toFixed(2), r.profit.toFixed(2)]));
     sales.gross += r.sp;
     sales.cost += r.cost;
     sales.fee += r.fee;
@@ -2050,7 +2187,7 @@ function buildCsv(data, range) {
     sales.loss += r.loss;
     sales.profit += r.profit;
   });
-  rows.push(csvRow(['TOTAL', '', '', sales.gross.toFixed(2), sales.cost.toFixed(2), sales.fee.toFixed(2), sales.ship.toFixed(2), sales.loss.toFixed(2), sales.profit.toFixed(2)]), '');
+  rows.push(csvRow(['TOTAL', '', '', '', sales.gross.toFixed(2), sales.cost.toFixed(2), sales.fee.toFixed(2), sales.ship.toFixed(2), sales.loss.toFixed(2), sales.profit.toFixed(2)]), '');
 
   rows.push(csvRow(['OPERATING EXPENSES']));
   rows.push(csvRow(['Date', 'Name', 'App category', 'Suggested Schedule C treatment', 'Amount', 'Repeats', 'Build']));
@@ -2097,9 +2234,42 @@ function buildCsv(data, range) {
   return rows.join('\n');
 }
 
+// ---- Backups ----
+// Daily copies live in the app's documents folder; the newest 7 are kept.
+const backupDir = () => (FS ? new FS.Directory(FS.Paths.document, 'backups') : null);
+function writeAutoBackup(data) {
+  try {
+    const dir = backupDir();
+    if (!dir) return false;
+    if (!dir.exists) dir.create({ intermediates: true });
+    const f = new FS.File(dir, `backup-${dateInput(new Date())}.json`);
+    if (f.exists) f.delete();
+    f.create();
+    f.writeSync(JSON.stringify(data));
+    listAutoBackups().slice(7).forEach((b) => { try { b.file.delete(); } catch (e) {} });
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+function listAutoBackups() {
+  try {
+    const dir = backupDir();
+    if (!dir || !dir.exists) return [];
+    return dir
+      .list()
+      .map((x) => ({ uri: x.uri, m: String(x.uri).match(/backup-(\d{4}-\d{2}-\d{2})\.json$/) }))
+      .filter((x) => x.m)
+      .map((x) => ({ file: new FS.File(x.uri), day: x.m[1] }))
+      .sort((a, b) => b.day.localeCompare(a.day));
+  } catch (e) {
+    return [];
+  }
+}
+
 async function shareCsv(csv, label) {
   try {
-    const f = new FS.File(FS.Paths.cache, `panda-${label}.csv`);
+    const f = new FS.File(FS.Paths.cache, `build-manager-${label}.csv`);
     if (f.exists) f.delete();
     f.create();
     f.writeSync(csv);
