@@ -312,14 +312,14 @@ const buildProfit = (b) => {
     profit,
     margin: sp > 0 ? (profit / sp) * 100 : 0,
   };
-
-  async function copyText(value, label) {
-    if (!value) return;
-    await Clipboard.setStringAsync(String(value));
-    bump();
-    Alert.alert('Copied', `${label} copied to the clipboard.`);
-  }
 };
+
+async function copyText(value, label) {
+  if (!value) return;
+  await Clipboard.setStringAsync(String(value));
+  bump();
+  Alert.alert('Copied', `${label} copied to the clipboard.`);
+}
 
 const EMPTY = {
   inventory: [],
