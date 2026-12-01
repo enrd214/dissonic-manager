@@ -145,10 +145,14 @@ const ICON_PATHS = {
   'stats-chart-outline': 'M8 40V29h6v11M21 40V20h6v20M34 40V10h6v30',
   'hammer-outline': 'M12 42l16-19M20 8h18v8H20zM20 12l-8 8',
   'receipt-outline': 'M12 7h24v33l-5-3-5 3-5-3-5 3-4-3zM18 16h12M18 23h12M18 30h8',
+  chevron: 'M18 10l14 14-14 14',
+  'chevron-left': 'M30 10 16 24l14 14',
+  'chevron-down': 'M10 18l14 14 14-14',
+  check: 'M10 25l9 9 19-20',
   'calculator-outline': 'M10 6h28v36H10zM16 12h16v7H16zM16 25h5v5h-5zM27 25h5v5h-5zM16 34h5v5h-5zM27 34h5v5h-5z',
 };
 const Icon = React.memo(({ name, size = 22, color, style }) => (
-  <Svg width={size} height={size} viewBox="0 0 48 48" style={style}>
+  <Svg pointerEvents="none" width={size} height={size} viewBox="0 0 48 48" style={style}>
     <Path
       d={ICON_PATHS[name] || ICON_PATHS['file-tray-outline']}
       fill="none"
@@ -159,15 +163,7 @@ const Icon = React.memo(({ name, size = 22, color, style }) => (
     />
   </Svg>
 ));
-const STATUS_COLORS = { Planned: '#8E8E93', 'In progress': '#F59E0B', Listed: '#3B82F6', Sold: '#22A06B', 'In Stock': '#64748B', 'In Build': '#F59E0B' };
-const Pill = ({ status, styles: s }) => {
-  const c = STATUS_COLORS[status] || '#8E8E93';
-  return (
-    <View style={[s.pill, { backgroundColor: c + '22' }]}>
-      <Text style={[s.pillT, { color: c }]}>{status}</Text>
-    </View>
-  );
-};
+const STATUS_COLORS = { Planned: '#8A94A3', 'In progress': '#D18A10', Listed: '#3E63F0', Sold: '#16946A', 'In Stock': '#7A8592', 'In Build': '#D18A10' };
 
 const BUILD_SORTS = [
   { key: 'newest', label: 'Newest first' },
@@ -247,8 +243,6 @@ const CHECKLIST = [
   'Temps under control',
   'Wi-Fi, drivers, software all working',
 ];
-const GREEN = '#1e8e3e';
-const RED = '#c0392b';
 const DAY = 86400000;
 
 // Photos are stored by file name so they survive app updates
@@ -341,6 +335,7 @@ const EMPTY = {
 export default function App() {
   const [data, setData] = useState(EMPTY);
   const [tab, setTab] = useState('home');
+  const [listFilter, setListFilter] = useState('All');
   const [showSettings, setShowSettings] = useState(false);
   const [showProfit, setShowProfit] = useState(false);
   const [showOffer, setShowOffer] = useState(false);
@@ -496,13 +491,28 @@ export default function App() {
   const restore = (d) =>
     save({ ...EMPTY, ...d, settings: { ...EMPTY.settings, ...d.settings } });
 
+  const newRec = (kind) =>
+    kind === 'builds'
+      ? { parts: {}, sell: { fee: newBuildFee, feeType: newBuildFeeType, shipping: prefs.shipping } }
+      : { status: 'In Stock', quantity: '1' };
+  const openNew = (kind) => setEdit({ kind, rec: newRec(kind) });
+  const goTab = (k, filter) => {
+    tick();
+    setListFilter(filter || 'All');
+    setTab(k);
+  };
+  const usedInventoryPartIds = new Set(
+    (data.builds || []).flatMap((b) => Object.values(b.parts || {}).map((part) => part?.partId).filter(Boolean))
+  );
+  const ageMeta = (age) => (age == null ? null : { text: `${age} days`, tone: staleLimit > 0 && age >= staleLimit ? 'warn' : null });
+
   return (
     <SafeAreaView style={s.root}>
       <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} />
       <View style={s.head}>
-        <Text style={s.title}>{tab === 'home' ? '💻 Build Manager' : { builds: 'Builds', inventory: 'Inventory', money: 'Financials' }[tab]}</Text>
-        <TouchableOpacity style={s.gearBtn} onPress={() => { tick(); setShowSettings(true); }}>
-          <Icon name="settings-outline" size={21} color={P.text} />
+        <Text style={s.title}>{{ home: 'Overview', builds: 'Builds', inventory: 'Inventory', money: 'Money' }[tab]}</Text>
+        <TouchableOpacity style={s.iconBtn} hitSlop={8} accessibilityLabel="Settings" onPress={() => { tick(); setShowSettings(true); }}>
+          <Icon name="settings-outline" size={20} color={P.text} />
         </TouchableOpacity>
       </View>
 
@@ -512,35 +522,17 @@ export default function App() {
           styles={s}
           onProfit={() => { tick(); setShowProfit(true); }}
           onOffer={() => setShowOffer(true)}
-          onExpense={() => { tick(); setExpEdit({}); }}
+          onExpense={() => setExpEdit({})}
           onSettings={() => { tick(); setShowSettings(true); }}
-          goTab={(k) => {
-            tick();
-            setTab(k);
-          }}
+          goTab={goTab}
           onOpen={setEdit}
-          onQuickAction={quickUpdateBuild}
-          onDuplicate={duplicateBuild}
-          onNew={(kind) =>
-            setEdit({
-              kind,
-              rec:
-                kind === 'builds'
-                  ? {
-                      parts: {},
-                      sell: {
-                        fee: newBuildFee,
-                        feeType: newBuildFeeType,
-                        shipping: prefs.shipping,
-                      },
-                    }
-                  : { status: 'In Stock', quantity: '1' },
-            })
-          }
+          onNew={openNew}
         />
       )}
       {tab === 'builds' && (
         <List
+          key={'builds-' + listFilter}
+          initialFilter={listFilter}
           rows={data.builds}
           kind="builds"
           onOpen={setEdit}
@@ -550,67 +542,51 @@ export default function App() {
           sortKey={prefs.buildSort || 'newest'}
           onSort={(k) => setPrefs({ buildSort: k })}
           styles={s}
-          sub={(r) => `${r.sku || 'No SKU'} · ${CATS.filter((c) => r.parts?.[c]?.name).length}/${CATS.length} parts · ${money(buildTotal(r))} cost` + (statusOf(r) === 'Sold' && r.soldAt ? ` · sold ${fmtDate(r.soldAt)}` : '') + ageText(buildAge(r), staleLimit)}
+          sub={(r) => [
+            `${CATS.filter((c) => r.parts?.[c]?.name).length}/${CATS.length} parts`,
+            `${money(buildTotal(r))} cost`,
+            statusOf(r) === 'Sold' && r.soldAt ? `Sold ${fmtDate(r.soldAt)}` : null,
+            ageMeta(buildAge(r)),
+            r.sku ? { text: r.sku, tone: 'faint' } : null,
+          ]}
           right={(r) => {
             if (!(n(r.sell?.price) > 0)) return null;
             const p = buildProfit(r).profit;
-            return { text: (p >= 0 ? '+' : '') + money(p), color: p < 0 ? RED : GREEN };
+            return { text: signed(p), color: p < 0 ? P.neg : P.pos };
           }}
         />
       )}
       {tab === 'inventory' && (
         <List
+          key={'inventory-' + listFilter}
+          initialFilter={listFilter}
           rows={data.inventory || []}
           kind="inventory"
           onOpen={setEdit}
           hideSoldInAll={prefs.hideSoldInAll}
-          usedInventoryPartIds={new Set(
-            (data.builds || []).flatMap((b) =>
-              Object.values(b.parts || {})
-                .map((part) => part?.partId)
-                .filter(Boolean)
-            )
-          )}
+          usedInventoryPartIds={usedInventoryPartIds}
           sortKey={prefs.inventorySort || 'newest'}
           onSort={(k) => setPrefs({ inventorySort: k })}
           styles={s}
-          sub={(r) => `${r.category ? r.category + ' · ' : ''}qty ${r.quantity || 1} · buy ${money(n(r.buy_price))}` + ageText(itemAge(r), staleLimit)}
+          sub={(r) => [r.category || null, `Qty ${r.quantity || 1}`, `${money(n(r.buy_price))} paid`, ageMeta(itemAge(r))]}
           right={(r) => (r.sell_price ? { text: money(n(r.sell_price)) } : null)}
         />
       )}
       {tab === 'money' && <Financials builds={data.builds} expenses={data.expenses || []} styles={s} onProfit={() => { tick(); setShowProfit(true); }} onExpense={(e) => { tick(); setExpEdit(e || {}); }} />}
 
       {(tab === 'builds' || tab === 'inventory') && (
-        <TouchableOpacity
-          style={s.fab}
-          onPress={() =>
-            setEdit({
-              kind: tab,
-              rec:
-                tab === 'builds'
-                  ? {
-                      parts: {},
-                      sell: {
-                        fee: newBuildFee,
-                        feeType: newBuildFeeType,
-                        shipping: prefs.shipping,
-                      },
-                    }
-                  : { status: 'In Stock', quantity: '1' },
-            })
-          }>
-          <Icon name="add" size={30} color="#fff" />
+        <TouchableOpacity style={s.fab} activeOpacity={0.8} accessibilityLabel={tab === 'builds' ? 'New build' : 'Add part'} onPress={() => { tick(); openNew(tab); }}>
+          <Icon name="add" size={26} color={P.btnT} />
         </TouchableOpacity>
       )}
 
       <View style={s.tabs}>
-        {[['home', 'Home', 'home'], ['builds', 'Builds', 'desktop'], ['inventory', 'Inventory', 'cube'], ['money', 'Financials', 'stats-chart']].map(([k, l, ic]) => {
+        {[['home', 'Overview', 'home'], ['builds', 'Builds', 'desktop'], ['inventory', 'Inventory', 'cube'], ['money', 'Money', 'stats-chart']].map(([k, l, ic]) => {
           const on = tab === k;
           return (
-            <TouchableOpacity key={k} style={s.tab} onPress={() => { tick(); setTab(k); }}>
-              <View style={s.tabIcon}>
-                <Icon name={ic} size={24} color={P.link} style={{ opacity: on ? 1 : 0 }} />
-                <Icon name={ic + '-outline'} size={24} color={P.sub} style={[s.tabIconInactive, { opacity: on ? 0 : 1 }]} />
+            <TouchableOpacity key={k} style={s.tab} onPress={() => goTab(k)} accessibilityRole="tab" accessibilityState={{ selected: on }}>
+              <View style={[s.tabPill, on && s.tabPillOn]}>
+                <Icon name={ic} size={22} color={on ? P.link : P.sub} />
               </View>
               <Text style={[s.tabT, on && s.tabOn]}>{l}</Text>
             </TouchableOpacity>
@@ -658,9 +634,9 @@ export default function App() {
   );
 }
 
-const List = ({ rows, kind, onOpen, onQuickAction, onDuplicate, sub, right, hideSoldInAll, usedInventoryPartIds, sortKey, onSort, styles: s }) => {
+const List = ({ rows, kind, initialFilter, onOpen, onQuickAction, onDuplicate, sub, right, hideSoldInAll, usedInventoryPartIds, sortKey, onSort, styles: s }) => {
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState('All');
+  const [filter, setFilter] = useState(initialFilter || 'All');
 
   const filterOptions = kind === 'inventory' ? ['All', ...INVENTORY_STATUSES] : ['All', ...BUILD_STATUSES];
 
@@ -721,73 +697,78 @@ const List = ({ rows, kind, onOpen, onQuickAction, onDuplicate, sub, right, hide
     closeQuickMenu();
     applyQuickAction(item, action);
   };
+  const noun = kind === 'builds' ? 'builds' : 'parts';
 
   return (
     <View style={{ flex: 1 }}>
-      <View style={{ paddingHorizontal: 16, paddingTop: 2 }}>
-        <View style={s.bRow}>
-          <View style={[s.searchWrap, { flex: 1 }]}>
-            <Icon name="search" size={17} color={P.sub} />
-            <TextInput style={s.searchInput} placeholder={`Search ${kind}`} placeholderTextColor={P.sub} value={search} onChangeText={setSearch} clearButtonMode="while-editing" />
-          </View>
-          {(kind === 'builds' || kind === 'inventory') && (
-            <MenuButton
-              styles={s}
-              align="right"
-              style={s.sortBtn}
-              label={<><Icon name="swap-vertical" size={17} color={P.link} /><Text style={s.sortT}>Sort</Text></>}
-              options={kind === 'builds' ? BUILD_SORTS : INVENTORY_SORTS}
-              selected={sortKey || 'newest'}
-              onPick={onSort}
-            />
-          )}
+      <View style={s.listTools}>
+        <View style={s.searchWrap}>
+          <Icon name="search" size={16} color={P.sub} />
+          <TextInput style={s.searchInput} placeholder={`Search ${noun}`} placeholderTextColor={P.faint} value={search} onChangeText={setSearch} clearButtonMode="while-editing" autoCorrect={false} />
         </View>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 10 }}>
-          {filterOptions.map((st) => (
-            <TouchableOpacity key={st} style={[s.chip, filter === st && s.chipOn, { marginRight: 8 }]} onPress={() => { tick(); setFilter(st); }}>
-              <Text style={filter === st ? { color: '#fff', fontWeight: '600' } : s.chipT}>{st}</Text>
-            </TouchableOpacity>
-          ))}
+        <MenuButton
+          styles={s}
+          align="right"
+          style={s.toolBtn}
+          label={<Icon name="swap-vertical" size={18} color={P.text} />}
+          options={kind === 'builds' ? BUILD_SORTS : INVENTORY_SORTS}
+          selected={sortKey || 'newest'}
+          onPick={onSort}
+        />
+      </View>
+      <View>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.filterBar}>
+          {filterOptions.map((st) => {
+            const on = filter === st;
+            return (
+              <TouchableOpacity key={st} style={[s.filter, on && s.filterOn]} onPress={() => { tick(); setFilter(st); }} accessibilityState={{ selected: on }}>
+                <Text style={[s.filterT, on && s.filterTOn]}>{st}</Text>
+              </TouchableOpacity>
+            );
+          })}
         </ScrollView>
       </View>
 
       <FlatList
         data={filteredRows}
         keyExtractor={(r) => String(r.id)}
-        contentContainerStyle={{ padding: 16, paddingTop: 2, paddingBottom: 120 }}
+        contentContainerStyle={s.listBody}
+        keyboardDismissMode="on-drag"
         ListEmptyComponent={
           <View style={s.emptyWrap}>
-            <Icon name="file-tray-outline" size={40} color={P.sub} />
-            <Text style={s.empty}>{search || filter !== 'All' ? 'No matching items found.' : 'Nothing here yet. Tap + to add.'}</Text>
+            <Icon name="file-tray-outline" size={36} color={P.faint} />
+            <Text style={s.empty}>
+              {search || filter !== 'All'
+                ? `No ${noun} match. Try another search or filter.`
+                : kind === 'builds'
+                ? 'No builds yet. Tap + to start one.'
+                : 'No parts yet. Tap + to add one.'}
+            </Text>
           </View>
         }
         renderItem={({ item }) => {
           const r = right ? right(item) : null;
+          const status = kind === 'builds' ? statusOf(item) : item.status || 'In Stock';
           const row = (
             <TouchableOpacity
-              style={[s.row, kind === 'builds' && s.buildRow]}
-              activeOpacity={0.7}
+              style={s.item}
+              activeOpacity={0.6}
               onPress={() => onOpen({ kind, rec: item })}
               onLongPress={NativeContextMenu ? undefined : (event) => showQuickActions(item, event)}
               delayLongPress={350}>
-              <View style={s.rowTop}>
+              <View style={s.itemTop}>
                 {kind === 'builds' && item.photos?.[0] && (
-                  <Image source={{ uri: photoUri(item.photos[0]) }} style={s.buildThumb} />
+                  <Image source={{ uri: photoUri(item.photos[0]) }} style={s.thumb} />
                 )}
                 <View style={{ flex: 1 }}>
-                  <Text style={s.name} numberOfLines={1}>{item.name || '(unnamed)'}</Text>
-                  {kind === 'builds' && (
-                    <Text style={s.buildMeta} numberOfLines={1}>
-                      {statusOf(item)} · {CATS.filter((c) => item.parts?.[c]?.name).length}/{CATS.length} parts
-                    </Text>
-                  )}
+                  <View style={s.itemTop}>
+                    <Text style={s.itemName} numberOfLines={1}>{item.name || (kind === 'builds' ? 'Untitled build' : 'Untitled part')}</Text>
+                    {r && <Text style={[s.amount, r.color && { color: r.color }]}>{r.text}</Text>}
+                  </View>
+                  <Meta items={[{ text: status, color: STATUS_COLORS[status] }, ...sub(item)]} styles={s} />
                 </View>
-                <Pill status={kind === 'builds' ? statusOf(item) : item.status || 'In Stock'} styles={s} />
               </View>
-              <View style={s.rowBottom}>
-                <Text style={[s.sub, { flex: 1, marginTop: 0 }]} numberOfLines={1}>{sub(item)}</Text>
-                {r && <Text style={[s.rowRight, r.color && { color: r.color }]}>{r.text}</Text>}
-              </View>
+              {kind === 'builds' && <StatusRail status={status} styles={s} />}
             </TouchableOpacity>
           );
           if (kind === 'builds' && NativeContextMenu) {
@@ -815,24 +796,14 @@ const List = ({ rows, kind, onOpen, onQuickAction, onDuplicate, sub, right, hide
       {quickMenu && (
         <Modal transparent animationType="none" onRequestClose={closeQuickMenu}>
           <Pressable style={StyleSheet.absoluteFill} onPress={closeQuickMenu}>
-            <Animated.View
-              style={[
-                s.quickMenuShade,
-                { opacity: quickMenuOpacity },
-              ]}
-            />
+            <Animated.View style={[s.quickMenuShade, { opacity: quickMenuOpacity }]} />
           </Pressable>
           <Animated.View
             style={[
               s.quickMenu,
-              {
-                top: quickMenu.top,
-                left: quickMenu.left,
-                opacity: quickMenuOpacity,
-                transform: [{ translateY: quickMenuY }],
-              },
+              { top: quickMenu.top, left: quickMenu.left, opacity: quickMenuOpacity, transform: [{ translateY: quickMenuY }] },
             ]}>
-            <Text style={s.quickMenuTitle} numberOfLines={1}>{quickMenu.item.name || 'Build actions'}</Text>
+            <Text style={s.quickMenuTitle} numberOfLines={1}>{quickMenu.item.name || 'Untitled build'}</Text>
             <TouchableOpacity style={s.quickMenuRow} onPress={() => runQuickAction('edit')}>
               <Text style={s.quickMenuText}>Edit build</Text>
             </TouchableOpacity>
@@ -973,7 +944,7 @@ function MenuButton({
                     close();
                   }}>
                   <Text style={s.popT}>{o.label}</Text>
-                  {selected === o.key && <Text style={s.popT}>✓</Text>}
+                  {selected === o.key && <Icon name="check" size={16} color={P.link} />}
                 </TouchableOpacity>
               ))}
             </View>
@@ -1185,216 +1156,120 @@ function SettingsScreen({
     }
   };
 
+  const backupText = st.lastBackupAt
+    ? `Last backup ${daysSince(st.lastBackupAt) === 0 ? 'today' : daysSince(st.lastBackupAt) + ' days ago'}`
+    : 'No backup yet';
+  const smallInput = (value, onText, ph, kb = 'decimal-pad') => (
+    <TextInput style={s.cellInput} placeholder={ph} placeholderTextColor={P.faint} keyboardType={kb} value={value} onChangeText={onText} />
+  );
+
   return (
-    <Modal animationType="slide">
+    <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <SafeAreaView style={s.root}>
-        <View style={s.bHead}>
-          <Text style={s.name}>Settings</Text>
-          <TouchableOpacity onPress={onClose}>
-            <Text style={[s.link, { fontWeight: '700' }]}>Done</Text>
-          </TouchableOpacity>
-        </View>
-        <ScrollView
-          contentContainerStyle={{ padding: 16, paddingBottom: 60 }}
-          keyboardShouldPersistTaps="handled">
-          <Text style={s.sec}>APPEARANCE & PREFERENCES</Text>
-          <View style={[s.seg, { margin: 0 }]}>
-            {[
-              ['system', 'System'],
-              ['light', 'Light'],
-              ['dark', 'Dark'],
-            ].map(([k, l]) => (
-              <TouchableOpacity
-                key={k}
-                style={[s.segBtn, st.theme === k && s.segOn]}
-                onPress={() => {
-                  tick();
-                  onChange({ theme: k });
-                }}>
-                <Text style={[s.segT, st.theme === k && { color: '#fff' }]}>
-                  {l}
-                </Text>
-              </TouchableOpacity>
-            ))}
-          </View>
+        <SheetHeader title="Settings" onDone={onClose} doneLabel="Done" styles={s} />
+        <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+          <Section title="Appearance" styles={s}>
+            <Group styles={s}>
+              <View style={{ padding: 12 }}>
+                <Segmented options={[['system', 'System'], ['light', 'Light'], ['dark', 'Dark']]} value={st.theme} onChange={(k) => onChange({ theme: k })} styles={s} />
+              </View>
+              <Row title="Haptics" right={<Switch value={st.haptics !== false} onValueChange={(v) => onChange({ haptics: v })} />} styles={s} />
+            </Group>
+          </Section>
 
-          <View
-            style={[
-              s.card,
-              s.bRow,
-              { justifyContent: 'space-between', marginTop: 12 },
-            ]}>
-            <Text style={s.name}>Haptics</Text>
-            <Switch
-              value={st.haptics !== false}
-              onValueChange={(v) => onChange({ haptics: v })}
-            />
-          </View>
-
-          <View
-            style={[
-              s.card,
-              s.bRow,
-              { justifyContent: 'space-between', marginTop: 8 },
-            ]}>
-            <Text style={[s.name, { flex: 1, paddingRight: 8 }]}>
-              Hide parts used in builds in Inventory "All"
-            </Text>
-            <Switch
-              value={!!st.hideSoldInAll}
-              onValueChange={(v) => onChange({ hideSoldInAll: v })}
-            />
-          </View>
-
-          <Text style={s.sec}>EBAY / BULK IMPORT</Text>
-          <TouchableOpacity
-            style={s.btn}
-            onPress={() => setShowEbayModal(true)}>
-            <Text style={s.btnT}>Import eBay CSV / Orders</Text>
-          </TouchableOpacity>
-
-          <Text style={s.sec}>DEFAULTS FOR NEW BUILDS</Text>
-          <Text style={s.sub}>Fees</Text>
-          <View style={s.bRow}>
-            <TextInput
-              style={[s.input, { flex: 1 }]}
-              placeholder={st.feeType === '%' ? '0' : '$0.00'}
-              keyboardType="decimal-pad"
-              value={String(st.fee ?? '')}
-              onChangeText={(t) => onChange({ fee: t })}
-            />
-            <MenuButton
-              align="right"
-              styles={s}
-              style={[s.unit, { marginBottom: 12 }]}
-              label={<Text style={s.unitT}>{st.feeType || '$'} ▾</Text>}
-              options={[
-                { key: '$', label: '$   Dollar amount' },
-                { key: '%', label: '%   Percent of sell price' },
-              ]}
-              selected={st.feeType || '$'}
-              onPick={(k) => onChange({ feeType: k })}
-            />
-          </View>
-          <Text style={s.sub}>Shipping cost</Text>
-          <TextInput
-            style={s.input}
-            placeholder="$0.00"
-            keyboardType="decimal-pad"
-            value={String(st.shipping ?? '')}
-            onChangeText={(t) => onChange({ shipping: t })}
-          />
-
-          <Text style={s.sec}>REMINDERS</Text>
-          <View style={[s.card, s.bRow, { justifyContent: 'space-between' }]}>
-            <View style={{ flex: 1 }}>
-              <Text style={s.name}>Subscription reminders</Text>
-              <Text style={s.sub}>A notification at 9 AM the day before each charge.</Text>
-            </View>
-            <Switch value={!!st.reminders} onValueChange={toggleReminders} />
-          </View>
-
-          <Text style={s.sec}>STALE WARNING</Text>
-          <Text style={s.sub}>Flag parts and builds that sit unsold this many days. Use 0 to turn it off.</Text>
-          <TextInput
-            style={s.input}
-            keyboardType="number-pad"
-            placeholder="30"
-            value={String(st.staleDays ?? '30')}
-            onChangeText={(t) => onChange({ staleDays: t })}
-          />
-
-          <Text style={s.sec}>JAWA</Text>
-          <TextInput
-            style={s.input}
-            placeholder="Paste your Jawa API key"
-            secureTextEntry
-            autoCapitalize="none"
-            autoCorrect={false}
-            value={key}
-            onChangeText={setKey}
-          />
-          <TouchableOpacity style={s.btn} onPress={saveKey}>
-            <Text style={s.btnT}>Save key</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={s.btn} onPress={testJawa}>
-            <Text style={s.btnT}>Test connection (read-only)</Text>
-          </TouchableOpacity>
-
-          <Text style={s.sec}>EXPORT FOR TAXES</Text>
-          <Text style={s.sub}>A bookkeeping CSV with sales, cost of goods sold, categorized expenses, inventory basis, and a Schedule C-oriented summary. Review it with your tax professional before filing.</Text>
-          <MenuButton
-            styles={s}
-            style={[s.unit, { flexDirection: 'row', justifyContent: 'space-between', marginTop: 8 }]}
-            label={<><Text style={[s.unitT, { fontSize: 16 }]}>{RANGE_LABELS[range]}</Text><Text style={s.unitT}>▾</Text></>}
-            options={Object.keys(RANGE_LABELS).map((k) => ({ key: k, label: RANGE_LABELS[k] }))}
-            selected={range}
-            onPick={setRange}
-          />
-          <TouchableOpacity style={s.btn} onPress={() => shareCsv(buildCsv(data, range), rangeFor(range).label)}>
-            <Text style={s.btnT}>Export tax bookkeeping report (CSV)</Text>
-          </TouchableOpacity>
-
-          <Text style={s.sec}>IMPORT</Text>
-          <Text style={s.sub}>Bring in the .xlsx you exported from Panda Manager on your PC.</Text>
-          <TouchableOpacity style={s.btn} onPress={importXlsx}>
-            <Text style={s.btnT}>Import Panda Manager export</Text>
-          </TouchableOpacity>
-
-          <Text style={s.sec}>BACKUP</Text>
-          <Text style={s.sub}>
-            {st.lastBackupAt ? `Last backup: ${daysSince(st.lastBackupAt) === 0 ? 'today' : daysSince(st.lastBackupAt) + ' days ago'}` : 'No backup yet'}
-          </Text>
-          <TouchableOpacity style={s.btn} onPress={exportBackup}>
-            <Text style={s.btnT}>Export backup</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={s.btn}
-            onPress={() => setPaste(paste === null ? '' : null)}>
-            <Text style={s.btnT}>Restore from backup</Text>
-          </TouchableOpacity>
-          {paste !== null && (
-            <View style={{ marginTop: 12 }}>
-              <Text style={s.sub}>Paste the backup text you exported</Text>
-              <TextInput
-                style={[s.input, { height: 120 }]}
-                multiline
-                value={paste}
-                onChangeText={setPaste}
-                autoCapitalize="none"
-                autoCorrect={false}
+          <Section title="Defaults for new builds" styles={s}>
+            <Group styles={s}>
+              <Row
+                title="Fees"
+                right={
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                    {smallInput(String(st.fee ?? ''), (t) => onChange({ fee: t }), st.feeType === '%' ? '0' : '$0.00')}
+                    <Select compact value={st.feeType || '$'} options={[{ key: '$', label: 'Dollar amount ($)' }, { key: '%', label: 'Percent of sell price (%)' }]} selected={st.feeType || '$'} onPick={(k) => onChange({ feeType: k })} styles={s} align="right" />
+                  </View>
+                }
+                styles={s}
               />
-              <TouchableOpacity
-                style={[s.btn, { backgroundColor: '#c0392b' }]}
-                onPress={doRestore}>
-                <Text style={s.btnT}>Restore</Text>
-              </TouchableOpacity>
-            </View>
-          )}
+              <Row title="Shipping" right={smallInput(String(st.shipping ?? ''), (t) => onChange({ shipping: t }), '$0.00')} styles={s} />
+            </Group>
+          </Section>
+
+          <Section title="Inventory and alerts" styles={s}>
+            <Group styles={s}>
+              <Row title="Hide parts used in builds" detail='Keeps them out of the "All" filter.' right={<Switch value={!!st.hideSoldInAll} onValueChange={(v) => onChange({ hideSoldInAll: v })} />} styles={s} />
+              <Row title="Flag unsold after" detail="Days before a part or build shows in To do. 0 turns it off." right={smallInput(String(st.staleDays ?? '30'), (t) => onChange({ staleDays: t }), '30', 'number-pad')} styles={s} />
+              <Row title="Subscription reminders" detail="9 AM the day before each charge." right={<Switch value={!!st.reminders} onValueChange={toggleReminders} />} styles={s} />
+            </Group>
+          </Section>
+
+          <Section title="Jawa" styles={s}>
+            <Group styles={s}>
+              <View style={s.cell}>
+                <TextInput
+                  style={[s.cellT, { flex: 1, paddingVertical: 4 }]}
+                  placeholder="Paste your Jawa API key"
+                  placeholderTextColor={P.faint}
+                  secureTextEntry
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  value={key}
+                  onChangeText={setKey}
+                />
+              </View>
+              <Row title="Save key" tone="link" onPress={saveKey} styles={s} />
+              <Row title="Test connection" detail="Read-only. Counts your listings." tone="link" onPress={testJawa} styles={s} />
+            </Group>
+          </Section>
+
+          <Section title="Import" styles={s}>
+            <Group styles={s}>
+              <Row title="eBay orders" detail="Paste Seller Hub CSV rows or order text." chevron onPress={() => setShowEbayModal(true)} styles={s} />
+              <Row title="Panda Manager file" detail="The .xlsx you exported on your PC." chevron onPress={importXlsx} styles={s} />
+            </Group>
+          </Section>
+
+          <Section title="Tax report" styles={s}>
+            <Group styles={s}>
+              <Row
+                title="Period"
+                right={<Select compact value={RANGE_LABELS[range]} options={Object.keys(RANGE_LABELS).map((k) => ({ key: k, label: RANGE_LABELS[k] }))} selected={range} onPick={setRange} styles={s} align="right" />}
+                styles={s}
+              />
+              <Row title="Export CSV" tone="link" onPress={() => shareCsv(buildCsv(data, range), rangeFor(range).label)} styles={s} />
+            </Group>
+            <Text style={s.fieldH}>Sales, cost of goods sold, sorted expenses, inventory basis and a Schedule C summary. Review it with your tax professional before filing.</Text>
+          </Section>
+
+          <Section title="Backup" detail={backupText} styles={s}>
+            <Group styles={s}>
+              <Row title="Export backup" tone="link" onPress={exportBackup} styles={s} />
+              <Row title={paste === null ? 'Restore from backup' : 'Hide restore'} tone="link" onPress={() => setPaste(paste === null ? '' : null)} styles={s} />
+            </Group>
+            {paste !== null && (
+              <View style={{ marginTop: 12 }}>
+                <Field label="Paste the backup text you exported" styles={s}>
+                  <TextInput style={[s.input, { height: 120, textAlignVertical: 'top' }]} multiline value={paste} onChangeText={setPaste} autoCapitalize="none" autoCorrect={false} />
+                </Field>
+                <TouchableOpacity style={[s.btn, { backgroundColor: P.neg }]} onPress={doRestore}>
+                  <Text style={[s.btnT, { color: '#fff' }]}>Restore and replace all data</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </Section>
         </ScrollView>
 
         {showEbayModal && (
-          <Modal animationType="slide" transparent={false}>
+          <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setShowEbayModal(false)}>
             <SafeAreaView style={s.root}>
-              <View style={s.bHead}>
-                <TouchableOpacity onPress={() => setShowEbayModal(false)}>
-                  <Text style={s.link}>Cancel</Text>
-                </TouchableOpacity>
-                <Text style={s.name}>eBay CSV Importer</Text>
-                <TouchableOpacity onPress={processEbayImport}>
-                  <Text style={[s.link, { fontWeight: '700' }]}>Import</Text>
-                </TouchableOpacity>
-              </View>
-              <ScrollView contentContainerStyle={{ padding: 16 }}>
-                <Text style={s.sub}>
-                  Paste your eBay Seller Hub CSV rows or order text below. Non-PC
-                  items (clothing, media, etc.) will be automatically filtered
-                  out and hardware items will be categorized.
+              <SheetHeader title="Import eBay orders" onCancel={() => setShowEbayModal(false)} onDone={processEbayImport} doneLabel="Import" styles={s} />
+              <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+                <Text style={[s.cellD, { marginBottom: 12, fontSize: 15, lineHeight: 21 }]}>
+                  Paste your eBay Seller Hub CSV rows or order text. Non-PC items like clothing and media are skipped, and hardware is sorted into categories.
                 </Text>
                 <TextInput
-                  style={[s.input, { height: 200, textAlignVertical: 'top' }]}
+                  style={[s.input, { height: 220, textAlignVertical: 'top' }]}
                   multiline
-                  placeholder="Paste CSV / text here..."
+                  placeholder="Paste CSV or text here"
+                  placeholderTextColor={P.faint}
                   value={ebayText}
                   onChangeText={setEbayText}
                   autoCapitalize="none"
@@ -1455,278 +1330,172 @@ function BuildEditor({
     }));
   };
 
-  return (
-    <Modal animationType="slide">
-      <SafeAreaView style={s.root}>
-        <View style={s.bHead}>
-          <TouchableOpacity onPress={onClose}>
-            <Text style={s.link}>Cancel</Text>
-          </TouchableOpacity>
-          <Text style={s.name}>{b.id ? 'Edit Build' : 'New Build'}</Text>
-          <TouchableOpacity onPress={() => onSave(b)}>
-            <Text style={[s.link, { fontWeight: '700' }]}>Save</Text>
-          </TouchableOpacity>
-        </View>
+  const priceStr = (v) => (v == null ? '' : String(v));
+  const hasSale = n(b.sell?.price) > 0;
 
-        <View style={s.editorNav}>
-          {[
-            ['parts', 'Parts'],
-            ['sell', 'Sell & Profit'],
-            ['details', 'Details'],
-          ].map(([k, l]) => (
-            <TouchableOpacity
-              key={k}
-              style={[s.editorNavBtn, sub === k && s.editorNavOn]}
-              onPress={() => {
-                tick();
-                setSub(k);
-              }}>
-              <Text style={[s.editorNavT, sub === k && s.editorNavTOn]}>{l}</Text>
-            </TouchableOpacity>
-          ))}
+  return (
+    <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+      <SafeAreaView style={s.root}>
+        <SheetHeader title={b.id ? b.name || 'Edit build' : 'New build'} onCancel={onClose} onDone={() => onSave(b)} styles={s} />
+
+        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
+          <Segmented options={[['parts', 'Parts'], ['sell', 'Sale'], ['details', 'Details']]} value={sub} onChange={setSub} styles={s} />
         </View>
 
         {sub === 'details' ? (
           <DetailsTab b={b} setB={setB} styles={s} />
         ) : sub === 'sell' ? (
-          <ScrollView
-            contentContainerStyle={{ padding: 16, paddingBottom: 120 }}
-            keyboardShouldPersistTaps="handled">
-            <Text style={s.formSection}>SALE DETAILS</Text>
-            <Text style={s.sub}>Status</Text>
-            <MenuButton
-              styles={s}
-              style={[
-                s.unit,
-                {
-                  flexDirection: 'row',
-                  justifyContent: 'space-between',
-                  marginBottom: 12,
-                },
-              ]}
-              label={
-                <>
-                  <Text style={[s.unitT, { fontSize: 16 }]}>{statusOf(b)}</Text>
-                  <Text style={s.unitT}>▾</Text>
-                </>
-              }
-              options={BUILD_STATUSES.map((st) => ({ key: st, label: st }))}
-              selected={statusOf(b)}
-              onPick={(k) => setB({ ...b, status: k })}
-            />
+          <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+            <Field label="Status" styles={s}>
+              <Segmented options={BUILD_STATUSES.map((st) => [st, st])} value={statusOf(b)} onChange={(k) => setB({ ...b, status: k })} styles={s} />
+            </Field>
 
-            <Text style={s.sub}>Sell price</Text>
-            <TextInput
-              style={s.input}
-              placeholder="$0.00"
-              keyboardType="decimal-pad"
-              value={b.sell?.price == null ? '' : String(b.sell.price)}
-              onChangeText={(t) => setSell('price', t)}
-            />
+            <Field label="Sell price" styles={s}>
+              <TextInput style={[s.input, s.num]} placeholder="$0.00" placeholderTextColor={P.faint} keyboardType="decimal-pad" value={priceStr(b.sell?.price)} onChangeText={(t) => setSell('price', t)} />
+            </Field>
 
-            <Text style={s.sub}>Jawa fee</Text>
-            <View style={[s.bRow, { zIndex: 10 }]}>
-              <TextInput
-                style={[s.input, { flex: 1 }]}
-                placeholder={feeType === '%' ? '0' : '$0.00'}
-                keyboardType="decimal-pad"
-                value={b.sell?.fee == null ? '' : String(b.sell.fee)}
-                onChangeText={(t) => setSell('fee', t)}
-              />
-              <MenuButton
-                align="right"
-                styles={s}
-                style={[s.unit, { marginBottom: 12 }]}
-                label={<Text style={s.unitT}>{feeType} ▾</Text>}
-                options={[
-                  { key: '$', label: '$   Dollar amount' },
-                  { key: '%', label: '%   Percent of sell price' },
-                ]}
-                selected={feeType}
-                onPick={(k) => setSell('feeType', k)}
-              />
+            <View style={s.fieldRow}>
+              <Field label="Jawa fee" styles={s} style={{ flex: 1.2 }}>
+                <View style={s.fieldRow}>
+                  <TextInput style={[s.input, s.num, { flex: 1 }]} placeholder={feeType === '%' ? '0' : '$0.00'} placeholderTextColor={P.faint} keyboardType="decimal-pad" value={priceStr(b.sell?.fee)} onChangeText={(t) => setSell('fee', t)} />
+                  <Select compact value={feeType} options={[{ key: '$', label: 'Dollar amount ($)' }, { key: '%', label: 'Percent of sell price (%)' }]} selected={feeType} onPick={(k) => setSell('feeType', k)} styles={s} align="right" />
+                </View>
+              </Field>
+              <Field label="Shipping" styles={s} style={{ flex: 1 }}>
+                <TextInput style={[s.input, s.num]} placeholder="$0.00" placeholderTextColor={P.faint} keyboardType="decimal-pad" value={priceStr(b.sell?.shipping)} onChangeText={(t) => setSell('shipping', t)} />
+              </Field>
             </View>
 
-            <Text style={s.sub}>Shipping cost</Text>
-            <TextInput
-              style={s.input}
-              placeholder="$0.00"
-              keyboardType="decimal-pad"
-              value={b.sell?.shipping == null ? '' : String(b.sell.shipping)}
-              onChangeText={(t) => setSell('shipping', t)}
-            />
-
-            <Text style={s.sub}>Refund / loss</Text>
-            <TextInput
-              style={s.input}
-              placeholder="$0.00"
-              keyboardType="decimal-pad"
-              value={b.sell?.loss == null ? '' : String(b.sell.loss)}
-              onChangeText={(t) => setSell('loss', t)}
-            />
-
-            <Text style={s.formSection}>SALE TIMING</Text>
-            <Text style={s.sub}>Date sold</Text>
-            {DateTimePicker ? (
-              <DateTimePicker
-                value={new Date(b.soldAt || Date.now())}
-                mode="date"
-                display="compact"
-                themeVariant={P === DARK ? 'dark' : 'light'}
-                style={{ alignSelf: 'flex-start', marginBottom: 12 }}
-                onChange={(_, d) => {
-                  if (!d) return;
-                  setSoldText(dateInput(d));
-                  setB({ ...b, soldAt: noon(d) });
-                }}
-              />
-            ) : (
-              <TextInput
-                style={s.input}
-                placeholder="YYYY-MM-DD"
-                value={soldText}
-                onChangeText={(t) => {
-                  setSoldText(t);
-                  if (/^\d{4}-\d{2}-\d{2}$/.test(t)) {
-                    const d = new Date(t + 'T12:00:00');
-                    if (!Number.isNaN(d.getTime()) && dateInput(d) === t) setB({ ...b, soldAt: noon(d) });
-                  } else if (!t) setB({ ...b, soldAt: null });
-                }}
-              />
+            <View style={s.fieldRow}>
+              <Field label="Refund or loss" styles={s} style={{ flex: 1 }}>
+                <TextInput style={[s.input, s.num]} placeholder="$0.00" placeholderTextColor={P.faint} keyboardType="decimal-pad" value={priceStr(b.sell?.loss)} onChangeText={(t) => setSell('loss', t)} />
+              </Field>
+              <Field label="Date sold" styles={s} style={{ flex: 1 }}>
+                {DateTimePicker ? (
+                  <DateTimePicker
+                    value={new Date(b.soldAt || Date.now())}
+                    mode="date"
+                    display="compact"
+                    themeVariant={P === DARK ? 'dark' : 'light'}
+                    style={{ alignSelf: 'flex-start', marginTop: 4 }}
+                    onChange={(_, d) => {
+                      if (!d) return;
+                      setSoldText(dateInput(d));
+                      setB({ ...b, soldAt: noon(d) });
+                    }}
+                  />
+                ) : (
+                  <TextInput
+                    style={s.input}
+                    placeholder="YYYY-MM-DD"
+                    placeholderTextColor={P.faint}
+                    value={soldText}
+                    onChangeText={(t) => {
+                      setSoldText(t);
+                      if (/^\d{4}-\d{2}-\d{2}$/.test(t)) {
+                        const d = new Date(t + 'T12:00:00');
+                        if (!Number.isNaN(d.getTime()) && dateInput(d) === t) setB({ ...b, soldAt: noon(d) });
+                      } else if (!t) setB({ ...b, soldAt: null });
+                    }}
+                  />
+                )}
+              </Field>
+            </View>
+            {!b.soldAt && statusOf(b) === 'Sold' && (
+              <Text style={[s.fieldH, { marginTop: -6, marginBottom: 12 }]}>Set the real sale date so this build counts in the right month.</Text>
             )}
-            {!b.soldAt && <Text style={[s.sub, { marginBottom: 10 }]}>Choose the actual sale date to place this build in the correct financial period.</Text>}
 
-            <View style={[s.card, s.profitCard]}>
+            <Group styles={s} pad style={{ marginTop: 6 }}>
               <Line l="Sell price" v={money(r.sp)} styles={s} />
               <Line l="Parts cost" v={'-' + money(r.cost)} styles={s} />
-              <Line
-                l={feeType === '%' ? `Fees (${n(b.sell?.fee)}%)` : 'Fees'}
-                v={'-' + money(r.fee)}
-                styles={s}
-              />
+              <Line l={feeType === '%' ? `Fees (${n(b.sell?.fee)}%)` : 'Fees'} v={'-' + money(r.fee)} styles={s} />
               <Line l="Shipping" v={'-' + money(r.ship)} styles={s} />
-              {r.loss > 0 && <Line l="Refund / loss" v={'-' + money(r.loss)} styles={s} />}
+              {r.loss > 0 && <Line l="Refund or loss" v={'-' + money(r.loss)} styles={s} />}
               <View style={s.hr} />
-              <Line
-                l="Final profit"
-                v={money(r.profit)}
-                bold
-                styles={s}
-                color={r.profit < 0 ? '#c0392b' : '#1e8e3e'}
-              />
-              <Line
-                l="Profit margin"
-                v={r.margin.toFixed(1) + '%'}
-                bold
-                styles={s}
-                color={r.profit < 0 ? '#c0392b' : '#1e8e3e'}
-              />
-            </View>
+              <Line l="Profit" v={money(r.profit)} bold color={r.profit < 0 ? P.neg : P.pos} styles={s} />
+              <Line l="Margin" v={r.margin.toFixed(1) + '%'} styles={s} />
+            </Group>
           </ScrollView>
         ) : (
-          <ScrollView
-            contentContainerStyle={{ padding: 16 }}
-            keyboardShouldPersistTaps="handled">
-            <TextInput
-              style={s.input}
-              placeholder="Build name"
-              value={b.name || ''}
-              onChangeText={(t) => setB({ ...b, name: t })}
-            />
+          <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+            <Field label="Build name" styles={s}>
+              <TextInput style={s.input} placeholder="Name this build" placeholderTextColor={P.faint} value={b.name || ''} onChangeText={(t) => setB({ ...b, name: t })} />
+            </Field>
 
-            <Text style={s.sub}>SKU (Auto-generated)</Text>
-            <View style={s.copyRow}>
-              <TextInput
-                style={[s.input, { flex: 1 }]}
-                placeholder="e.g. 2610-4070-5600-01"
-                value={b.sku || ''}
-                onChangeText={(t) => setB({ ...b, sku: t })}
-              />
-              {!!b.sku && <TouchableOpacity style={s.copyBtn} onPress={() => copyText(b.sku, 'SKU')}><Text style={s.copyT}>Copy</Text></TouchableOpacity>}
-            </View>
+            <Field label="SKU" hint={b.sku ? null : 'Filled in for you when you save.'} styles={s}>
+              <View style={s.fieldRow}>
+                <TextInput style={[s.input, s.num, { flex: 1 }]} placeholder="2610-4070-5600-01" placeholderTextColor={P.faint} value={b.sku || ''} onChangeText={(t) => setB({ ...b, sku: t })} />
+                {!!b.sku && (
+                  <TouchableOpacity style={[s.copyBtn, { alignSelf: 'center' }]} onPress={() => copyText(b.sku, 'SKU')}>
+                    <Text style={s.copyT}>Copy</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </Field>
 
-            {CATS.map((c) => {
-              const currentPartId = b.parts?.[c]?.partId;
-              const availableInStock = inventoryParts.filter(
-                (p) => p.status === 'In Stock' || p.id === currentPartId
-              );
-
-              const stockOptions = [
-                { key: 'none', label: 'None / Manual Entry' },
-                ...availableInStock.map((p) => ({
-                  key: String(p.id),
-                  label: `${p.name} ($${p.buy_price || 0})`,
-                  raw: p,
-                })),
-              ];
-
-              return (
-                <View key={c} style={{ marginBottom: 4 }}>
-                  <View style={s.catHeader}>
-                    <Text style={s.bCat}>{c}</Text>
-                    {availableInStock.length > 0 && (
-                      <MenuButton
-                        align="right"
-                        styles={s}
-                        style={s.miniPickBtn}
-                        label={
-                          <Text style={s.miniPickText}>
-                            {currentPartId ? '✓ Linked' : '+ Stock ▾'}
-                          </Text>
-                        }
-                        options={stockOptions}
-                        selected={
-                          currentPartId ? String(currentPartId) : 'none'
-                        }
-                        onPick={(k) => {
-                          const option = stockOptions.find((o) => o.key === k);
-                          linkInventoryPart(c, option?.raw || null);
-                        }}
-                      />
-                    )}
-                  </View>
-
-                  <View style={s.bRow}>
-                    <TextInput
-                      style={[s.input, s.bName]}
-                      placeholder="Item name"
-                      value={b.parts?.[c]?.name || ''}
-                      onChangeText={(t) => setPartField(c, 'name', t)}
-                    />
-                    <TextInput
-                      style={[s.input, s.bPrice]}
-                      placeholder="$0"
-                      keyboardType="decimal-pad"
-                      value={
-                        b.parts?.[c]?.price == null
-                          ? ''
-                          : String(b.parts[c].price)
-                      }
-                      onChangeText={(t) => setPartField(c, 'price', t)}
-                    />
-                  </View>
-                </View>
-              );
-            })}
+            <Section title="Parts" detail={`${CATS.filter((c) => b.parts?.[c]?.name).length} of ${CATS.length}`} styles={s}>
+              <Group styles={s}>
+                {CATS.map((c) => {
+                  const currentPartId = b.parts?.[c]?.partId;
+                  const availableInStock = inventoryParts.filter((p) => p.status === 'In Stock' || p.id === currentPartId);
+                  const stockOptions = [
+                    { key: 'none', label: 'None, type it in' },
+                    ...availableInStock.map((p) => ({ key: String(p.id), label: `${p.name} ($${p.buy_price || 0})`, raw: p })),
+                  ];
+                  return (
+                    <View key={c} style={s.partBlock}>
+                      <View style={s.partHead}>
+                        <Text style={s.partCat}>{c}</Text>
+                        {availableInStock.length > 0 && (
+                          <MenuButton
+                            align="right"
+                            styles={s}
+                            style={s.partLink}
+                            label={
+                              <>
+                                {currentPartId && <Icon name="check" size={12} color={P.link} />}
+                                <Text style={s.partLinkT}>{currentPartId ? 'From stock' : 'Pick from stock'}</Text>
+                              </>
+                            }
+                            options={stockOptions}
+                            selected={currentPartId ? String(currentPartId) : 'none'}
+                            onPick={(k) => {
+                              const option = stockOptions.find((o) => o.key === k);
+                              linkInventoryPart(c, option?.raw || null);
+                            }}
+                          />
+                        )}
+                      </View>
+                      <View style={s.fieldRow}>
+                        <TextInput style={[s.partInput, { flex: 1 }]} placeholder="Part name" placeholderTextColor={P.faint} value={b.parts?.[c]?.name || ''} onChangeText={(t) => setPartField(c, 'name', t)} />
+                        <TextInput style={[s.partInput, s.num, { width: 92, textAlign: 'right' }]} placeholder="$0" placeholderTextColor={P.faint} keyboardType="decimal-pad" value={priceStr(b.parts?.[c]?.price)} onChangeText={(t) => setPartField(c, 'price', t)} />
+                      </View>
+                    </View>
+                  );
+                })}
+              </Group>
+            </Section>
 
             {b.id && (
-              <>
-                <TouchableOpacity style={s.btn} onPress={() => onDuplicate(b)}>
-                  <Text style={s.btnT}>Duplicate build</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[s.btn, { backgroundColor: '#c0392b' }]}
-                  onPress={() => confirmDelete(b, onDelete)}>
-                  <Text style={s.btnT}>Delete build</Text>
-                </TouchableOpacity>
-              </>
+              <Group styles={s} style={{ marginTop: 26 }}>
+                <Row title="Duplicate build" detail="Copies the part list into a new planned build." tone="link" onPress={() => onDuplicate(b)} styles={s} />
+                <Row title="Delete build" tone="danger" onPress={() => confirmDelete(b, onDelete)} styles={s} />
+              </Group>
             )}
           </ScrollView>
         )}
 
-        <View style={s.bTotal}>
-          <Text style={s.name}>Parts total</Text>
-          <Text style={s.val}>{money(buildTotal(b))}</Text>
+        <View style={s.footer}>
+          <View style={{ flex: 1 }}>
+            <Text style={s.footL}>Parts total</Text>
+            <Text style={s.footV}>{money(buildTotal(b))}</Text>
+          </View>
+          {hasSale && (
+            <View style={{ alignItems: 'flex-end' }}>
+              <Text style={s.footL}>Profit</Text>
+              <Text style={[s.footV, { color: r.profit < 0 ? P.neg : P.pos }]}>{signed(r.profit)}</Text>
+            </View>
+          )}
         </View>
       </SafeAreaView>
     </Modal>
@@ -1735,16 +1504,8 @@ function BuildEditor({
 
 const Line = ({ l, v, bold, color, styles: s }) => (
   <View style={s.line}>
-    <Text
-      style={[
-        s.sub,
-        bold && { fontWeight: '700', color: StyleSheet.flatten(s.name).color },
-      ]}>
-      {l}
-    </Text>
-    <Text style={[s.lineV, bold && { fontWeight: '700' }, color && { color }]}>
-      {v}
-    </Text>
+    <Text style={[s.lineL, bold && { color: P.text, fontWeight: '600' }]} numberOfLines={2}>{l}</Text>
+    <Text style={[s.lineV, bold && { fontWeight: '700' }, color && { color }]}>{v}</Text>
   </View>
 );
 
@@ -1783,81 +1544,93 @@ function ProfitBreakdown({ builds, expenses = [], styles: s, onClose }) {
   };
   const atEnd = mode === 'year' ? y >= now.getFullYear() : y > now.getFullYear() || (y === now.getFullYear() && m >= now.getMonth());
   const title = mode === 'year' ? String(y) : new Date(y, m, 1).toLocaleString('default', { month: 'long', year: 'numeric' });
-  const color = profit < 0 ? RED : GREEN;
+
+  const sorted = [...inP].sort((a, b) => b.t - a.t);
 
   return (
-    <Modal animationType="slide">
+    <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <SafeAreaView style={s.root}>
-        <View style={s.bHead}>
-          <Text style={s.name}>Profit</Text>
-          <TouchableOpacity onPress={onClose}><Text style={[s.link, { fontWeight: '700' }]}>Done</Text></TouchableOpacity>
-        </View>
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 60 }}>
-          <View style={[s.seg, { margin: 0 }]}>
-            {[['month', 'Month'], ['year', 'Year']].map(([k, l]) => (
-              <TouchableOpacity key={k} style={[s.segBtn, mode === k && s.segOn]} onPress={() => { tick(); setMode(k); }}>
-                <Text style={[s.segT, mode === k && { color: '#fff' }]}>{l}</Text>
-              </TouchableOpacity>
-            ))}
+        <SheetHeader title="Profit" onDone={onClose} doneLabel="Done" styles={s} />
+        <ScrollView contentContainerStyle={s.sheetBody}>
+          <Segmented options={[['month', 'Month'], ['year', 'Year']]} value={mode} onChange={setMode} styles={s} />
+
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 16 }}>
+            <TouchableOpacity style={s.toolBtn} onPress={() => shift(-1)} accessibilityLabel="Previous period">
+              <Icon name="chevron-left" size={16} color={P.text} />
+            </TouchableOpacity>
+            <Text style={s.sheetTitle}>{title}</Text>
+            <TouchableOpacity style={[s.toolBtn, atEnd && { opacity: 0.35 }]} disabled={atEnd} onPress={() => shift(1)} accessibilityLabel="Next period">
+              <Icon name="chevron" size={16} color={P.text} />
+            </TouchableOpacity>
           </View>
 
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginVertical: 14 }}>
-            <TouchableOpacity onPress={() => shift(-1)}><Text style={[s.link, { fontSize: 28 }]}>‹</Text></TouchableOpacity>
-            <Text style={s.name}>{title}</Text>
-            <TouchableOpacity disabled={atEnd} onPress={() => shift(1)}><Text style={[s.link, { fontSize: 28, opacity: atEnd ? 0.25 : 1 }]}>›</Text></TouchableOpacity>
+          <View style={[s.hero, { paddingTop: 16 }]}>
+            <Text style={s.heroL}>Net profit</Text>
+            <Text style={[s.heroV, { color: profit < 0 ? P.neg : P.text }]}>{money(profit)}</Text>
+            <Meta items={[`${margin.toFixed(1)}% margin`, `${inP.length} build${inP.length === 1 ? '' : 's'} sold`]} styles={s} />
           </View>
 
-          <View style={s.card}>
-            <Text style={s.sub}>NET PROFIT</Text>
-            <Text style={[s.val, { fontSize: 36, color }]}>{money(profit)}</Text>
-            <Text style={s.sub}>{margin.toFixed(1)}% margin · {inP.length} build{inP.length === 1 ? '' : 's'} sold</Text>
-            <View style={{ flexDirection: 'row', height: H, marginTop: 16 }}>
+          <Group styles={s} pad style={{ marginTop: 14, paddingVertical: 16 }}>
+            <View style={{ flexDirection: 'row', height: H }}>
+              <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: (hi / span) * H, height: StyleSheet.hairlineWidth, backgroundColor: P.line }} />
               {bars.map((v, i) => (
                 <TouchableOpacity key={i} disabled={mode !== 'year'} style={{ flex: 1, marginHorizontal: mode === 'year' ? 3 : 1 }}
                   onPress={() => { tick(); setMode('month'); setM(i); }}>
                   <View style={{ position: 'absolute', left: 0, right: 0, top: ((v >= 0 ? hi - v : hi) / span) * H,
-                    height: v ? Math.max(2, (Math.abs(v) / span) * H) : 0, backgroundColor: v < 0 ? RED : GREEN, borderRadius: 3 }} />
+                    height: v ? Math.max(2, (Math.abs(v) / span) * H) : 0, backgroundColor: v < 0 ? P.neg : P.pos, borderRadius: 3 }} />
                 </TouchableOpacity>
               ))}
             </View>
-            <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: s.sub.color, opacity: 0.5, marginTop: -((lo < 0 ? -lo : 0) / span) * H }} />
             <View style={{ flexDirection: 'row', marginTop: 6 }}>
               {bars.map((_, i) => (
-                <Text key={i} style={[s.sub, { flex: 1, fontSize: 10, textAlign: 'center', marginTop: 0 }]}>
+                <Text key={i} style={[s.metaT, { flex: 1, fontSize: 10, textAlign: 'center' }]}>
                   {mode === 'year' ? 'JFMAMJJASOND'[i] : i % 5 === 0 ? i + 1 : ''}
                 </Text>
               ))}
             </View>
-            {mode === 'year' && <Text style={[s.sub, { marginTop: 8 }]}>Tap a bar to open that month</Text>}
-          </View>
+            {mode === 'year' && <Text style={[s.cellD, { marginTop: 10 }]}>Tap a bar to open that month.</Text>}
+          </Group>
 
-          <View style={s.card}>
-            <Line l="Revenue" v={money(rev)} styles={s} />
-            <Line l="Parts cost" v={'-' + money(cost)} styles={s} />
-            <Line l="Fees" v={'-' + money(fees)} styles={s} />
-            <Line l="Shipping" v={'-' + money(ship)} styles={s} />
-            <Line l="Refunds / losses" v={'-' + money(loss)} styles={s} />
-            <Line l="Expenses & subscriptions" v={'-' + money(exp)} styles={s} />
-            <View style={s.hr} />
-            <Line l="Net profit" v={money(profit)} bold color={color} styles={s} />
-          </View>
+          <Section title="Where it went" styles={s}>
+            <Group styles={s} pad>
+              <Line l="Revenue" v={money(rev)} styles={s} />
+              <Line l="Parts cost" v={'-' + money(cost)} styles={s} />
+              <Line l="Fees" v={'-' + money(fees)} styles={s} />
+              <Line l="Shipping" v={'-' + money(ship)} styles={s} />
+              <Line l="Refunds and losses" v={'-' + money(loss)} styles={s} />
+              <Line l="Expenses and subscriptions" v={'-' + money(exp)} styles={s} />
+              <View style={s.hr} />
+              <Line l="Net profit" v={money(profit)} bold color={profit < 0 ? P.neg : P.pos} styles={s} />
+            </Group>
+          </Section>
 
           {inP.length > 0 && (
-            <View style={s.card}>
-              <Line l="Average profit per build" v={money((profit + exp) / inP.length)} styles={s} />
-              {best && <Line l={`Best flip: ${best.b.name || '(unnamed)'}`} v={money(best.r.profit)} styles={s} />}
-              {avgDays != null && <Line l="Average days to sell" v={avgDays.toFixed(1)} styles={s} />}
-            </View>
+            <Section title="Highlights" styles={s}>
+              <Group styles={s} pad>
+                <Line l="Average profit per build" v={money((profit + exp) / inP.length)} styles={s} />
+                {best && <Line l={`Best flip: ${best.b.name || 'Untitled build'}`} v={money(best.r.profit)} styles={s} />}
+                {avgDays != null && <Line l="Average days to sell" v={avgDays.toFixed(1)} styles={s} />}
+              </Group>
+            </Section>
           )}
 
-          {inP.length === 0 && <Text style={[s.sub, { textAlign: 'center', marginTop: 20 }]}>No sold builds in this {mode}.</Text>}
-          {inP.length > 0 && <Text style={[s.sub, { marginBottom: 6, marginTop: 4 }]}>SOLD BUILDS</Text>}
-          {[...inP].sort((a, b) => b.t - a.t).map(({ b, r, t }) => (
-            <View key={b.id} style={s.row}>
-              <Line l={b.name || '(unnamed)'} v={money(r.profit)} bold color={r.profit < 0 ? RED : GREEN} styles={s} />
-              <Text style={s.sub}>{t.toLocaleDateString('default', { month: 'short', day: 'numeric' })}</Text>
-            </View>
-          ))}
+          <Section title="Sold builds" detail={inP.length ? String(inP.length) : null} styles={s}>
+            {inP.length === 0 ? (
+              <Text style={s.emptyLine}>No builds sold this {mode}.</Text>
+            ) : (
+              <Group styles={s}>
+                {sorted.map(({ b, r, t }) => (
+                  <View key={b.id} style={s.cellTall}>
+                    <View style={s.cellTop}>
+                      <Text style={[s.cellT, { flex: 1 }]} numberOfLines={1}>{b.name || 'Untitled build'}</Text>
+                      <Text style={[s.amount, { color: r.profit < 0 ? P.neg : P.pos }]}>{signed(r.profit)}</Text>
+                    </View>
+                    <Meta items={[t.toLocaleDateString('default', { month: 'short', day: 'numeric' })]} styles={s} />
+                  </View>
+                ))}
+              </Group>
+            )}
+          </Section>
         </ScrollView>
       </SafeAreaView>
     </Modal>
@@ -1881,64 +1654,67 @@ function MaxOffer({ prefs, styles: s, onClose }) {
   const costs = feeAmt + n(ship) + n(other);
   const max = sp - costs - target;
   const askProfit = sp - costs - n(ask);
-  const field = (label, value, set, ph = '$0.00') => (
-    <>
-      <Text style={s.sub}>{label}</Text>
-      <TextInput style={s.input} placeholder={ph} keyboardType="decimal-pad" value={value} onChangeText={set} />
-    </>
+  const money$ = (value, set, ph = '$0.00') => (
+    <TextInput style={[s.input, s.num]} placeholder={ph} placeholderTextColor={P.faint} keyboardType="decimal-pad" value={value} onChangeText={set} />
   );
+  const good = sp > 0 && max >= 0;
 
   return (
-    <Modal animationType="slide">
+    <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <SafeAreaView style={s.root}>
-        <View style={s.bHead}>
-          <Text style={s.name}>Max offer</Text>
-          <TouchableOpacity onPress={onClose}><Text style={[s.link, { fontWeight: '700' }]}>Done</Text></TouchableOpacity>
-        </View>
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 80 }} keyboardShouldPersistTaps="handled">
-          {field('Expected sell price', sell, setSell)}
-
-          <Text style={s.sub}>Fees</Text>
-          <View style={s.bRow}>
-            <TextInput style={[s.input, { flex: 1 }]} placeholder={feeT === '%' ? '0' : '$0.00'} keyboardType="decimal-pad" value={fee} onChangeText={setFee} />
-            <MenuButton styles={s} align="right" style={[s.unit, { marginBottom: 12 }]} label={<Text style={s.unitT}>{feeT} ▾</Text>}
-              options={[{ key: '$', label: '$   Dollar amount' }, { key: '%', label: '%   Percent of sell price' }]}
-              selected={feeT} onPick={setFeeT} />
+        <SheetHeader title="Max offer" onDone={onClose} doneLabel="Done" styles={s} />
+        <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+          <View style={[s.hero, { paddingTop: 4, paddingBottom: 18 }]}>
+            <Text style={s.heroL}>Most you should pay</Text>
+            <Text style={[s.heroV, { color: sp > 0 && max < 0 ? P.neg : P.text }]}>{sp > 0 ? money(Math.max(max, 0)) : '$0.00'}</Text>
+            <Text style={s.cellD}>
+              {sp <= 0 ? 'Enter what you expect to sell it for.' : max < 0 ? 'No offer reaches your target at these numbers.' : 'Pay more than this and you miss your target.'}
+            </Text>
           </View>
 
-          {field('Shipping cost', ship, setShip)}
-          {field('Other costs (repairs, extra parts)', other, setOther)}
+          <Field label="Expected sell price" styles={s}>{money$(sell, setSell)}</Field>
 
-          <Text style={s.sub}>Your target</Text>
-          <View style={s.bRow}>
-            <TextInput style={[s.input, { flex: 1 }]} keyboardType="decimal-pad" value={tV} onChangeText={setTV} />
-            <MenuButton styles={s} align="right" style={[s.unit, { marginBottom: 12 }]} label={<Text style={s.unitT}>{tT === '%' ? '% margin' : '$ profit'} ▾</Text>}
-              options={[{ key: '%', label: '%   Profit margin' }, { key: '$', label: '$   Profit in dollars' }]}
-              selected={tT} onPick={setTT} />
+          <View style={s.fieldRow}>
+            <Field label="Fees" styles={s} style={{ flex: 1 }}>
+              <View style={s.fieldRow}>
+                <View style={{ flex: 1 }}>{money$(fee, setFee, feeT === '%' ? '0' : '$0.00')}</View>
+                <Select compact value={feeT} options={[{ key: '$', label: 'Dollar amount ($)' }, { key: '%', label: 'Percent of sell price (%)' }]} selected={feeT} onPick={setFeeT} styles={s} align="right" />
+              </View>
+            </Field>
+            <Field label="Shipping" styles={s} style={{ flex: 0.8 }}>{money$(ship, setShip)}</Field>
           </View>
 
-          <View style={s.card}>
-            <Text style={s.sub}>MAX OFFER</Text>
-            <Text style={[s.val, { fontSize: 36, color: max < 0 ? RED : GREEN }]}>{sp > 0 ? money(Math.max(max, 0)) : '$0.00'}</Text>
-            <Text style={s.sub}>{sp <= 0 ? 'Enter a sell price to start.' : max < 0 ? 'No offer works at these numbers.' : 'Pay more than this and you miss your target.'}</Text>
-            <View style={s.hr} />
+          <Field label="Other costs" hint="Repairs, extra parts, cleaning." styles={s}>{money$(other, setOther)}</Field>
+
+          <Field label="Your target" styles={s}>
+            <View style={s.fieldRow}>
+              <View style={{ flex: 1 }}>{money$(tV, setTV, '0')}</View>
+              <Select compact value={tT === '%' ? '% margin' : '$ profit'} options={[{ key: '%', label: 'Profit margin (%)' }, { key: '$', label: 'Profit in dollars ($)' }]} selected={tT} onPick={setTT} styles={s} align="right" />
+            </View>
+          </Field>
+
+          <Group styles={s} pad style={{ marginTop: 6 }}>
             <Line l="Sell price" v={money(sp)} styles={s} />
             <Line l="Fees" v={'-' + money(feeAmt)} styles={s} />
             <Line l="Shipping" v={'-' + money(n(ship))} styles={s} />
             <Line l="Other costs" v={'-' + money(n(other))} styles={s} />
             <Line l="Your target profit" v={'-' + money(target)} styles={s} />
-          </View>
+            <View style={s.hr} />
+            <Line l="Max offer" v={sp > 0 ? money(Math.max(max, 0)) : '$0.00'} bold color={good ? P.pos : sp > 0 ? P.neg : null} styles={s} />
+          </Group>
 
-          {field('Their asking price (optional)', ask, setAsk)}
-          {n(ask) > 0 && sp > 0 && (
-            <View style={s.card}>
-              <Line l="Profit at their price" v={money(askProfit)} bold color={askProfit < 0 ? RED : GREEN} styles={s} />
-              <Line l="Margin" v={((askProfit / sp) * 100).toFixed(1) + '%'} styles={s} />
-              <Text style={[s.sub, { marginTop: 6 }]}>
-                {n(ask) <= max ? 'Under your max. Good deal.' : `Counter at ${money(Math.max(max, 0))} or lower.`}
-              </Text>
-            </View>
-          )}
+          <Section title="Check their price" styles={s}>
+            <Field label="Their asking price" styles={s}>{money$(ask, setAsk)}</Field>
+            {n(ask) > 0 && sp > 0 && (
+              <Group styles={s} pad>
+                <Line l="Profit at their price" v={money(askProfit)} bold color={askProfit < 0 ? P.neg : P.pos} styles={s} />
+                <Line l="Margin" v={((askProfit / sp) * 100).toFixed(1) + '%'} styles={s} />
+                <Text style={[s.cellD, { marginTop: 4, marginBottom: 4 }]}>
+                  {n(ask) <= max ? 'Under your max. Good deal.' : `Counter at ${money(Math.max(max, 0))} or lower.`}
+                </Text>
+              </Group>
+            )}
+          </Section>
         </ScrollView>
       </SafeAreaView>
     </Modal>
@@ -1996,71 +1772,93 @@ function DetailsTab({ b, setB, styles: s }) {
   };
 
   return (
-    <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 120 }} keyboardShouldPersistTaps="handled">
-      <View style={s.catHeader}>
-        <Text style={s.sec}>TEST CHECKLIST</Text>
-        <Text style={[s.sub, done === CHECKLIST.length && { color: GREEN, fontWeight: '700' }]}>
-          {done === CHECKLIST.length ? 'Ready to list' : `${done}/${CHECKLIST.length}`}
-        </Text>
-      </View>
-      <View style={s.card}>
-        {CHECKLIST.map((label, i) => (
-          <TouchableOpacity key={label} style={[s.bRow, { paddingVertical: 9 }]} onPress={() => toggle(i)}>
-            <Text style={{ fontSize: 22, color: checks[i] ? GREEN : s.sub.color }}>{checks[i] ? '☑' : '☐'}</Text>
-            <Text style={[s.name, { fontSize: 16, flex: 1, fontWeight: '400' }]}>{label}</Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-      <Text style={s.sub}>Test notes (temps, scores, serials)</Text>
-      <TextInput style={[s.input, { height: 90 }]} multiline value={b.testNotes || ''} onChangeText={(t) => setB((p) => ({ ...p, testNotes: t }))} />
+    <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+      <Section title="Test checklist" detail={done === CHECKLIST.length ? 'Ready to list' : `${done} of ${CHECKLIST.length}`} styles={s}>
+        <Group styles={s}>
+          {CHECKLIST.map((label, i) => (
+            <TouchableOpacity key={label} style={s.cell} activeOpacity={0.6} onPress={() => toggle(i)} accessibilityRole="checkbox" accessibilityState={{ checked: !!checks[i] }}>
+              <View style={[s.check, checks[i] && s.checkOn]}>
+                {checks[i] && <Icon name="check" size={14} color="#fff" />}
+              </View>
+              <Text style={[s.cellT, { flex: 1 }, checks[i] && { color: P.sub }]}>{label}</Text>
+            </TouchableOpacity>
+          ))}
+        </Group>
+      </Section>
 
-      <Text style={s.sub}>System serial number</Text>
-      <TextInput
-        style={s.input}
-        placeholder="Optional serial number"
-        autoCapitalize="characters"
-        value={b.serialNumber || ''}
-        onChangeText={(t) => setB((p) => ({ ...p, serialNumber: t }))}
-      />
-      {!!b.serialNumber && <TouchableOpacity style={s.copyBtn} onPress={() => copyText(b.serialNumber, 'Serial number')}><Text style={s.copyT}>Copy serial number</Text></TouchableOpacity>}
+      <View style={{ height: 18 }} />
+      <Field label="Test notes" hint="Temps, benchmark scores, serials." styles={s}>
+        <TextInput style={[s.input, s.multi]} multiline value={b.testNotes || ''} onChangeText={(t) => setB((p) => ({ ...p, testNotes: t }))} />
+      </Field>
 
-      <Text style={s.sub}>Tracking number</Text>
-      <TextInput
-        style={s.input}
-        placeholder="Enter carrier tracking number"
-        autoCapitalize="characters"
-        value={b.trackingNumber || ''}
-        onChangeText={(t) => setB((p) => ({ ...p, trackingNumber: t }))}
-      />
-      {tracking && (
-        <View style={[s.copyRow, { marginTop: -6, marginBottom: 12 }]}>
-          <TouchableOpacity onPress={openTracking} style={{ flex: 1 }}>
-            <Text style={s.link}>Open tracking for {tracking} ›</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={s.copyBtn} onPress={() => copyText(tracking, 'Tracking number')}><Text style={s.copyT}>Copy</Text></TouchableOpacity>
+      <Field label="System serial number" styles={s}>
+        <View style={s.fieldRow}>
+          <TextInput
+            style={[s.input, { flex: 1 }]}
+            placeholder="Optional"
+            placeholderTextColor={P.faint}
+            autoCapitalize="characters"
+            value={b.serialNumber || ''}
+            onChangeText={(t) => setB((p) => ({ ...p, serialNumber: t }))}
+          />
+          {!!b.serialNumber && (
+            <TouchableOpacity style={[s.copyBtn, { alignSelf: 'center' }]} onPress={() => copyText(b.serialNumber, 'Serial number')}>
+              <Text style={s.copyT}>Copy</Text>
+            </TouchableOpacity>
+          )}
         </View>
-      )}
+      </Field>
 
-      <View style={s.catHeader}><Text style={s.sec}>PHOTOS ({photos.length})</Text></View>
-      <View style={{ flexDirection: 'row', gap: 10 }}>
-        <TouchableOpacity style={[s.btn, { flex: 1, marginTop: 0 }]} onPress={() => add(true)}><Text style={s.btnT}>Take photo</Text></TouchableOpacity>
-        <TouchableOpacity style={[s.btn, { flex: 1, marginTop: 0 }]} onPress={() => add(false)}><Text style={s.btnT}>Choose photos</Text></TouchableOpacity>
-      </View>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
-        {photos.map((f) => (
-          <TouchableOpacity key={f} onPress={() => setView(f)}>
-            <Image source={{ uri: photoUri(f) }} style={{ width: 100, height: 100, borderRadius: 10 }} />
+      <Field label="Tracking number" styles={s}>
+        <View style={s.fieldRow}>
+          <TextInput
+            style={[s.input, { flex: 1 }]}
+            placeholder="Carrier tracking number"
+            placeholderTextColor={P.faint}
+            autoCapitalize="characters"
+            value={b.trackingNumber || ''}
+            onChangeText={(t) => setB((p) => ({ ...p, trackingNumber: t }))}
+          />
+          {!!tracking && (
+            <TouchableOpacity style={[s.copyBtn, { alignSelf: 'center' }]} onPress={() => copyText(tracking, 'Tracking number')}>
+              <Text style={s.copyT}>Copy</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+        {!!tracking && (
+          <TouchableOpacity onPress={openTracking} hitSlop={8} style={{ marginTop: 8, paddingHorizontal: 2 }}>
+            <Text style={s.cellLink}>Track package</Text>
           </TouchableOpacity>
-        ))}
-      </View>
+        )}
+      </Field>
+
+      <Section title="Photos" detail={photos.length ? String(photos.length) : null} styles={s}>
+        <View style={s.fieldRow}>
+          <Button label="Take photo" kind="secondary" onPress={() => add(true)} styles={s} style={{ flex: 1 }} />
+          <Button label="Choose photos" kind="secondary" onPress={() => add(false)} styles={s} style={{ flex: 1 }} />
+        </View>
+        {photos.length > 0 && (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+            {photos.map((f) => (
+              <TouchableOpacity key={f} onPress={() => setView(f)} accessibilityLabel="Open photo">
+                <Image source={{ uri: photoUri(f) }} style={s.photo} />
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
+      </Section>
 
       {view && (
         <Modal animationType="fade" onRequestClose={() => setView(null)}>
           <SafeAreaView style={{ flex: 1, backgroundColor: '#000' }}>
             <Image source={{ uri: photoUri(view) }} style={{ flex: 1 }} resizeMode="contain" />
             <View style={{ flexDirection: 'row', gap: 10, padding: 16 }}>
-              <TouchableOpacity style={[s.btn, { flex: 1, marginTop: 0 }]} onPress={() => setView(null)}><Text style={s.btnT}>Close</Text></TouchableOpacity>
-              <TouchableOpacity style={[s.btn, { flex: 1, marginTop: 0, backgroundColor: RED }]} onPress={() => remove(view)}><Text style={s.btnT}>Delete</Text></TouchableOpacity>
+              <TouchableOpacity style={[s.btn, { flex: 1, backgroundColor: '#2A2F36' }]} onPress={() => setView(null)}>
+                <Text style={[s.btnT, { color: '#fff' }]}>Close</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[s.btn, { flex: 1, backgroundColor: P.neg }]} onPress={() => remove(view)}>
+                <Text style={[s.btnT, { color: '#fff' }]}>Delete photo</Text>
+              </TouchableOpacity>
             </View>
           </SafeAreaView>
         </Modal>
@@ -2348,13 +2146,16 @@ function ExpenseRow({ e, styles: s, onPress }) {
   const bits = [
     e.category,
     rec ? FREQ[e.recurring] : fmtDate(e.date),
-    rec ? (e.ended ? 'cancelled ' + fmtDate(e.ended) : next ? 'next ' + fmtDate(next) : null) : null,
-    e.buildName ? 'for ' + e.buildName : null,
-  ].filter(Boolean);
+    rec ? (e.ended ? { text: 'Cancelled ' + fmtDate(e.ended), tone: 'faint' } : next ? 'Next ' + fmtDate(next) : null) : null,
+    e.buildName ? 'For ' + e.buildName : null,
+  ];
   return (
-    <TouchableOpacity style={s.row} onPress={onPress}>
-      <Line l={e.name || '(unnamed)'} v={'-' + money(n(e.amount))} bold styles={s} />
-      <Text style={s.sub}>{bits.join(' · ')}</Text>
+    <TouchableOpacity activeOpacity={0.6} style={s.cellTall} onPress={onPress}>
+      <View style={s.cellTop}>
+        <Text style={[s.cellT, { flex: 1 }]} numberOfLines={1}>{e.name || 'Untitled expense'}</Text>
+        <Text style={s.amount}>{'-' + money(n(e.amount))}</Text>
+      </View>
+      <Meta items={bits} styles={s} />
     </TouchableOpacity>
   );
 }
@@ -2373,71 +2174,68 @@ function ExpenseEditor({ rec, builds, dark, styles: s, onSave, onDelete, onClose
     Alert.alert(title, msg, [{ text: 'Cancel', style: 'cancel' }, { text: label, style: 'destructive', onPress: fn }]);
 
   return (
-    <Modal animationType="slide">
+    <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <SafeAreaView style={s.root}>
-        <View style={s.bHead}>
-          <TouchableOpacity onPress={onClose}><Text style={s.link}>Cancel</Text></TouchableOpacity>
-          <Text style={s.name}>{r.id ? 'Edit expense' : 'New expense'}</Text>
-          <TouchableOpacity onPress={save}><Text style={[s.link, { fontWeight: '700' }]}>Save</Text></TouchableOpacity>
-        </View>
-        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 80 }} keyboardShouldPersistTaps="handled">
-          <Text style={s.sub}>Name</Text>
-          <TextInput style={s.input} placeholder="Thermal paste, tape gun, Adobe..." value={r.name} onChangeText={(t) => setR({ ...r, name: t })} />
-          <Text style={s.sub}>Amount</Text>
-          <TextInput style={s.input} placeholder="$0.00" keyboardType="decimal-pad" value={r.amount} onChangeText={(t) => setR({ ...r, amount: t })} />
+        <SheetHeader title={r.id ? 'Edit expense' : 'New expense'} onCancel={onClose} onDone={save} styles={s} />
+        <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+          <Field label="Name" styles={s}>
+            <TextInput style={s.input} placeholder="Thermal paste, tape gun, Adobe..." placeholderTextColor={P.faint} value={r.name} onChangeText={(t) => setR({ ...r, name: t })} />
+          </Field>
+          <View style={s.fieldRow}>
+            <Field label="Amount" styles={s} style={{ flex: 1 }}>
+              <TextInput style={[s.input, s.num]} placeholder="$0.00" placeholderTextColor={P.faint} keyboardType="decimal-pad" value={r.amount} onChangeText={(t) => setR({ ...r, amount: t })} />
+            </Field>
+            <Field label="Category" styles={s} style={{ flex: 1.3 }}>
+              <Select value={r.category} options={EXP_CATS.map((c) => ({ key: c, label: c }))} selected={r.category} onPick={(k) => setR({ ...r, category: k })} styles={s} align="right" />
+            </Field>
+          </View>
 
-          <Text style={s.sub}>Category</Text>
-          <MenuButton styles={s} style={[s.unit, { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 12 }]}
-            label={<><Text style={[s.unitT, { fontSize: 16 }]}>{r.category}</Text><Text style={s.unitT}>▾</Text></>}
-            options={EXP_CATS.map((c) => ({ key: c, label: c }))} selected={r.category} onPick={(k) => setR({ ...r, category: k })} />
+          <Field label="Repeats" styles={s}>
+            <Select value={FREQ[r.recurring]} options={Object.keys(FREQ).map((k) => ({ key: k, label: FREQ[k] }))} selected={r.recurring}
+              onPick={(k) => setR({ ...r, recurring: k, ended: k === 'none' ? null : r.ended })} styles={s} />
+          </Field>
 
-          <Text style={s.sub}>{isRec ? 'First charged on' : 'Date bought'}</Text>
-          {DateTimePicker ? (
-            <DateTimePicker value={new Date(r.date)} mode="date" display="compact" themeVariant={dark ? 'dark' : 'light'}
-              style={{ alignSelf: 'flex-start', marginBottom: 12 }} onChange={(_, d) => d && setR({ ...r, date: noon(d) })} />
-          ) : (
-            <TextInput style={s.input} placeholder="YYYY-MM-DD" value={dtext} autoCorrect={false}
-              onChangeText={(t) => { setDtext(t); if (/^\d{4}-\d{2}-\d{2}$/.test(t)) setR({ ...r, date: noon(new Date(t + 'T12:00:00')) }); }} />
-          )}
+          <Field label={isRec ? 'First charged on' : 'Date bought'} styles={s}>
+            {DateTimePicker ? (
+              <DateTimePicker value={new Date(r.date)} mode="date" display="compact" themeVariant={dark ? 'dark' : 'light'}
+                style={{ alignSelf: 'flex-start' }} onChange={(_, d) => d && setR({ ...r, date: noon(d) })} />
+            ) : (
+              <TextInput style={s.input} placeholder="YYYY-MM-DD" placeholderTextColor={P.faint} value={dtext} autoCorrect={false}
+                onChangeText={(t) => { setDtext(t); if (/^\d{4}-\d{2}-\d{2}$/.test(t)) setR({ ...r, date: noon(new Date(t + 'T12:00:00')) }); }} />
+            )}
+          </Field>
 
-          <Text style={s.sub}>How often does it charge?</Text>
-          <MenuButton styles={s} style={[s.unit, { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 12 }]}
-            label={<><Text style={[s.unitT, { fontSize: 16 }]}>{FREQ[r.recurring]}</Text><Text style={s.unitT}>▾</Text></>}
-            options={Object.keys(FREQ).map((k) => ({ key: k, label: FREQ[k] }))} selected={r.recurring}
-            onPick={(k) => setR({ ...r, recurring: k, ended: k === 'none' ? null : r.ended })} />
+          <Field label="Build (optional)" styles={s}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+              {[{ id: null, name: 'None' }, ...recentBuilds].map((b) => {
+                const on = (r.buildId || null) === b.id;
+                return (
+                  <TouchableOpacity key={String(b.id)} style={[s.chip, on && s.chipOn]}
+                    onPress={() => { tick(); setR({ ...r, buildId: b.id, buildName: b.id ? b.name || 'Untitled build' : null }); }}>
+                    <Text style={[s.chipT, on && s.chipTOn]}>{b.name || 'Untitled build'}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </Field>
 
-          <Text style={s.sub}>For a specific build? (optional)</Text>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
-            {[{ id: null, name: 'None' }, ...recentBuilds].map((b) => {
-              const on = (r.buildId || null) === b.id;
-              return (
-                <TouchableOpacity key={String(b.id)} style={[s.chip, on && s.chipOn, { marginRight: 8 }]}
-                  onPress={() => { tick(); setR({ ...r, buildId: b.id, buildName: b.id ? b.name || '(unnamed)' : null }); }}>
-                  <Text style={on ? { color: '#fff' } : s.chipT}>{b.name || '(unnamed)'}</Text>
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
+          <Field label="Note" styles={s}>
+            <TextInput style={[s.input, s.multi]} multiline value={r.note || ''} onChangeText={(t) => setR({ ...r, note: t })} />
+          </Field>
 
-          <Text style={s.sub}>Note</Text>
-          <TextInput style={[s.input, { height: 70 }]} multiline value={r.note || ''} onChangeText={(t) => setR({ ...r, note: t })} />
-
-          {isRec && r.id && !r.ended && (
-            <TouchableOpacity style={s.btn} onPress={() => confirm('Cancel subscription?', 'It stops counting as an expense from today. Past charges stay in your history.', 'Cancel it', () => setR({ ...r, ended: noon(new Date()) }))}>
-              <Text style={s.btnT}>Cancel subscription</Text>
-            </TouchableOpacity>
-          )}
-          {isRec && r.ended && (
-            <View>
-              <Text style={s.sub}>Cancelled {fmtDate(r.ended)}</Text>
-              <TouchableOpacity style={s.btn} onPress={() => setR({ ...r, ended: null })}><Text style={s.btnT}>Resume subscription</Text></TouchableOpacity>
-            </View>
-          )}
-          {r.id && (
-            <TouchableOpacity style={[s.btn, { backgroundColor: RED }]} onPress={() => confirm('Delete expense?', isRec ? 'All of its past and future charges will be removed from your numbers.' : "This can't be undone.", 'Delete', () => onDelete(r.id))}>
-              <Text style={s.btnT}>Delete</Text>
-            </TouchableOpacity>
-          )}
+          {r.id ? (
+            <Group styles={s} style={{ marginTop: 12 }}>
+              {isRec && r.id && !r.ended && (
+                <Row title="Cancel subscription" detail="Stops counting from today. Past charges stay." onPress={() => confirm('Cancel subscription?', 'It stops counting as an expense from today. Past charges stay in your history.', 'Cancel it', () => setR({ ...r, ended: noon(new Date()) }))} tone="link" styles={s} />
+              )}
+              {isRec && r.ended && (
+                <Row title="Resume subscription" detail={'Cancelled ' + fmtDate(r.ended)} onPress={() => setR({ ...r, ended: null })} tone="link" styles={s} />
+              )}
+              {r.id && (
+                <Row title="Delete expense" onPress={() => confirm('Delete expense?', isRec ? 'All of its past and future charges will be removed from your numbers.' : "This can't be undone.", 'Delete', () => onDelete(r.id))} tone="danger" styles={s} />
+              )}
+            </Group>
+          ) : null}
         </ScrollView>
       </SafeAreaView>
     </Modal>
@@ -2445,16 +2243,7 @@ function ExpenseEditor({ rec, builds, dark, styles: s, onSave, onDelete, onClose
 }
 
 function Financials({ builds, expenses = [], onProfit, onExpense, styles: s }) {
-  const t = {
-    rev: 0,
-    cost: 0,
-    fees: 0,
-    ship: 0,
-    profit: 0,
-    sold: [],
-    tied: 0,
-    proj: 0,
-  };
+  const t = { rev: 0, cost: 0, fees: 0, ship: 0, profit: 0, sold: [], tied: 0, proj: 0 };
   builds.forEach((b) => {
     const r = buildProfit(b);
     if (statusOf(b) === 'Sold') {
@@ -2478,70 +2267,82 @@ function Financials({ builds, expenses = [], onProfit, onExpense, styles: s }) {
   const once = expenses.filter((e) => !e.recurring || e.recurring === 'none').sort((a, b) => b.date - a.date);
   const monthlySubs = subs.filter((e) => !e.ended).reduce((a, e) => a + n(e.amount) * PER_MONTH[e.recurring], 0);
   const mk = (d) => new Date(d).toLocaleString('default', { month: 'long', year: 'numeric' });
+  const soldSorted = [...t.sold].sort((a, b) => (b.b.soldAt || b.b.id) - (a.b.soldAt || a.b.id));
+
   return (
-    <ScrollView contentContainerStyle={{ padding: 16 }}>
-      <TouchableOpacity activeOpacity={0.7} onPress={onProfit}>
-        <Card
-          label="Net profit · tap for breakdown"
-          value={money(net)}
-          big
-          styles={s}
-        />
-      </TouchableOpacity>
-      <Card label="Profit margin" value={margin.toFixed(1) + '%'} styles={s} />
-      <View style={s.card}>
-        <Line l="Revenue" v={money(t.rev)} styles={s} />
-        <Line l="Parts cost" v={'-' + money(t.cost)} styles={s} />
-        <Line l="Fees" v={'-' + money(t.fees)} styles={s} />
-        <Line l="Shipping" v={'-' + money(t.ship)} styles={s} />
-        <Line l="Refunds / losses" v={'-' + money(lossAll)} styles={s} />
-        <Line l="Expenses & subscriptions" v={'-' + money(expAll)} styles={s} />
-        <View style={s.hr} />
-        <Line
-          l="Builds sold"
-          v={`${t.sold.length} of ${builds.length}`}
-          bold
-          styles={s}
-        />
-      </View>
-      <View style={s.card}>
-        <Line l="Tied up in unsold builds" v={money(t.tied)} styles={s} />
-        <Line l="Projected profit if they sell" v={money(t.proj)} styles={s} />
-      </View>
-      <View style={s.catHeader}>
-        <Text style={s.sec}>SUBSCRIPTIONS</Text>
-        <Text style={s.sub}>{money(monthlySubs)} / month</Text>
-      </View>
-      {subs.length === 0 && <Text style={[s.sub, { marginBottom: 10 }]}>None yet. Add one below and set it to repeat.</Text>}
-      {subs.map((e) => <ExpenseRow key={e.id} e={e} styles={s} onPress={() => onExpense(e)} />)}
-
-      <View style={s.catHeader}>
-        <Text style={s.sec}>EXPENSES</Text>
-        <TouchableOpacity onPress={() => onExpense(null)}><Text style={s.link}>+ Add expense</Text></TouchableOpacity>
-      </View>
-      {once.length === 0 && <Text style={[s.sub, { marginBottom: 10 }]}>No one-time expenses yet.</Text>}
-      {once.map((e, i) => (
-        <React.Fragment key={e.id}>
-          {(i === 0 || mk(once[i - 1].date) !== mk(e.date)) && <Text style={[s.sub, { marginTop: 8, marginBottom: 4 }]}>{mk(e.date).toUpperCase()}</Text>}
-          <ExpenseRow e={e} styles={s} onPress={() => onExpense(e)} />
-        </React.Fragment>
-      ))}
-
-      {t.sold.length > 0 && (
-        <Text style={[s.sub, { marginBottom: 6, marginTop: 12 }]}>SOLD BUILDS</Text>
-      )}
-      {[...t.sold].sort((a, b) => (b.b.soldAt || b.b.id) - (a.b.soldAt || a.b.id)).map(({ b, r }) => (
-        <View key={b.id} style={s.row}>
-          <Line
-            l={b.name || '(unnamed)'}
-            v={money(r.profit)}
-            bold
-            styles={s}
-            color={r.profit < 0 ? '#c0392b' : '#1e8e3e'}
-          />
-          <Text style={s.sub}>{b.soldAt ? `Sold ${fmtDate(b.soldAt)}` : 'Sale date not set'}</Text>
+    <ScrollView contentContainerStyle={s.page}>
+      <TouchableOpacity activeOpacity={0.7} onPress={onProfit} style={s.hero}>
+        <Text style={s.heroL}>Net profit, all time</Text>
+        <Text style={[s.heroV, { color: net < 0 ? P.neg : P.text }]}>{money(net)}</Text>
+        <View style={s.statRow}>
+          <Stat label="Margin" value={margin.toFixed(1) + '%'} styles={s} />
+          <Stat label="Builds sold" value={`${t.sold.length} of ${builds.length}`} styles={s} />
+          <Stat label="Revenue" value={money(t.rev)} styles={s} />
         </View>
-      ))}
+        <Text style={s.heroLink}>Breakdown by month</Text>
+      </TouchableOpacity>
+
+      <Section title="Where it went" styles={s}>
+        <Group styles={s} pad>
+          <Line l="Revenue" v={money(t.rev)} styles={s} />
+          <Line l="Parts cost" v={'-' + money(t.cost)} styles={s} />
+          <Line l="Fees" v={'-' + money(t.fees)} styles={s} />
+          <Line l="Shipping" v={'-' + money(t.ship)} styles={s} />
+          <Line l="Refunds and losses" v={'-' + money(lossAll)} styles={s} />
+          <Line l="Expenses and subscriptions" v={'-' + money(expAll)} styles={s} />
+          <View style={s.hr} />
+          <Line l="Net profit" v={money(net)} bold color={net < 0 ? P.neg : P.pos} styles={s} />
+        </Group>
+      </Section>
+
+      <Section title="Unsold builds" styles={s}>
+        <Group styles={s} pad>
+          <Line l="Money tied up in parts" v={money(t.tied)} styles={s} />
+          <Line l="Profit if they sell at list price" v={money(t.proj)} styles={s} />
+        </Group>
+      </Section>
+
+      <Section title="Subscriptions" detail={subs.length ? `${money(monthlySubs)} a month` : null} styles={s}>
+        {subs.length === 0 ? (
+          <Text style={s.emptyLine}>None yet. Add an expense and set it to repeat.</Text>
+        ) : (
+          <Group styles={s}>{subs.map((e) => <ExpenseRow key={e.id} e={e} styles={s} onPress={() => onExpense(e)} />)}</Group>
+        )}
+      </Section>
+
+      <Section title="Expenses" action="Add" onAction={() => onExpense(null)} styles={s}>
+        {once.length === 0 ? (
+          <Text style={s.emptyLine}>No one-time expenses yet.</Text>
+        ) : (
+          once.map((e, i) => {
+            const startsMonth = i === 0 || mk(once[i - 1].date) !== mk(e.date);
+            if (!startsMonth) return null;
+            const month = once.filter((x) => mk(x.date) === mk(e.date));
+            return (
+              <View key={'m' + e.id}>
+                <Text style={s.groupLabel}>{mk(e.date)}</Text>
+                <Group styles={s}>{month.map((x) => <ExpenseRow key={x.id} e={x} styles={s} onPress={() => onExpense(x)} />)}</Group>
+              </View>
+            );
+          })
+        )}
+      </Section>
+
+      {soldSorted.length > 0 && (
+        <Section title="Sold builds" action={soldSorted.length > 5 ? 'See all' : null} onAction={onProfit} styles={s}>
+          <Group styles={s}>
+            {soldSorted.slice(0, 5).map(({ b, r }) => (
+              <View key={b.id} style={s.cellTall}>
+                <View style={s.cellTop}>
+                  <Text style={[s.cellT, { flex: 1 }]} numberOfLines={1}>{b.name || 'Untitled build'}</Text>
+                  <Text style={[s.amount, { color: r.profit < 0 ? P.neg : P.pos }]}>{signed(r.profit)}</Text>
+                </View>
+                <Meta items={[b.soldAt ? `Sold ${fmtDate(b.soldAt)}` : { text: 'Sale date not set', tone: 'warn' }]} styles={s} />
+              </View>
+            ))}
+          </Group>
+        </Section>
+      )}
     </ScrollView>
   );
 }
@@ -2549,10 +2350,11 @@ function Financials({ builds, expenses = [], onProfit, onExpense, styles: s }) {
 function Home({ data, styles: s, goTab, onOpen, onNew, onProfit, onOffer, onExpense, onSettings }) {
   const builds = data.builds || [];
   const inv = data.inventory || [];
+  const [showAllTodo, setShowAllTodo] = useState(false);
 
   // This month (builds sold before the update use the date they were created)
   const now = new Date();
-  const monthName = now.toLocaleString('default', { month: 'long', year: 'numeric' });
+  const monthName = now.toLocaleString('default', { month: 'long' });
   let rev = 0, profit = 0, soldCount = 0;
   builds.forEach((b) => {
     if (statusOf(b) !== 'Sold') return;
@@ -2573,165 +2375,137 @@ function Home({ data, styles: s, goTab, onOpen, onNew, onProfit, onOffer, onExpe
   const listedProfit = listed.reduce((t, b) => t + (n(b.sell?.price) > 0 ? buildProfit(b).profit : 0), 0);
   const inBuilds = builds.filter((b) => statusOf(b) !== 'Sold').reduce((t, b) => t + buildTotal(b), 0);
 
+  // One to-do list: backup reminder, missing build details, then anything sitting too long
   const limit = data.settings?.staleDays == null || data.settings.staleDays === '' ? 30 : n(data.settings.staleDays);
-  const aging =
-    limit > 0
-      ? [
-          ...builds.map((b) => ({ key: 'b' + b.id, name: b.name, kind: 'builds', rec: b, age: buildAge(b), label: statusOf(b) })),
-          ...inv.map((p) => ({ key: 'p' + p.id, name: p.name, kind: 'inventory', rec: p, age: itemAge(p), label: p.status || 'In Stock' })),
-        ].filter((x) => x.age != null && x.age >= limit).sort((a, b) => b.age - a.age)
-      : [];
-
   const lastB = data.settings?.lastBackupAt;
   const backupDue = builds.length + inv.length + (data.expenses || []).length > 0 && (!lastB || daysSince(lastB) >= 14);
-
-  const attention = builds.flatMap((b) => {
-    const issues = [];
+  const todo = [];
+  if (backupDue) todo.push({ key: 'backup', name: 'Back up your data', issue: lastB ? `Last backup ${daysSince(lastB)} days ago` : 'No backup yet', onPress: onSettings });
+  builds.forEach((b) => {
     const status = statusOf(b);
-    if (status === 'Listed' && !(b.photos || []).length) issues.push('Add listing photos');
-    if (status === 'Sold' && !b.soldAt) issues.push('Add sale date');
-    if (status === 'Sold' && !(n(b.sell?.price) > 0)) issues.push('Add sale price');
-    if ((status === 'Listed' || status === 'Sold') && !String(b.trackingNumber || '').trim()) issues.push('Add tracking number');
-    return issues.map((issue) => ({ key: `${b.id}-${issue}`, b, issue }));
-  }).slice(0, 4);
+    const add = (issue) => todo.push({ key: `${b.id}-${issue}`, name: b.name || 'Untitled build', issue, onPress: () => onOpen({ kind: 'builds', rec: b }) });
+    if (status === 'Listed' && !(b.photos || []).length) add('Add listing photos');
+    if (status === 'Sold' && !b.soldAt) add('Add sale date');
+    if (status === 'Sold' && !(n(b.sell?.price) > 0)) add('Add sale price');
+    if ((status === 'Listed' || status === 'Sold') && !String(b.trackingNumber || '').trim()) add('Add tracking number');
+  });
+  if (limit > 0) {
+    [
+      ...builds.map((b) => ({ key: 'b' + b.id, name: b.name || 'Untitled build', kind: 'builds', rec: b, age: buildAge(b) })),
+      ...inv.map((p) => ({ key: 'p' + p.id, name: p.name || 'Untitled part', kind: 'inventory', rec: p, age: itemAge(p) })),
+    ]
+      .filter((x) => x.age != null && x.age >= limit)
+      .sort((a, b) => b.age - a.age)
+      .forEach((x) => todo.push({ key: 'age' + x.key, name: x.name, issue: `Unsold for ${x.age} days`, onPress: () => onOpen({ kind: x.kind, rec: x.rec }) }));
+  }
+  const todoShown = showAllTodo ? todo : todo.slice(0, 4);
 
-  // Lists
-  const recent = [...builds].sort((a, b) => (b.updatedAt || b.id || 0) - (a.updatedAt || a.id || 0)).slice(0, 4);
+  const recent = [...builds].sort((a, b) => (b.updatedAt || b.id || 0) - (a.updatedAt || a.id || 0)).slice(0, 3);
   const stock = inv.filter((p) => (p.status || 'In Stock') === 'In Stock');
   const units = stock.reduce((t, p) => t + (n(p.quantity) || 1), 0);
   const stockCost = stock.reduce((t, p) => t + n(p.buy_price) * (n(p.quantity) || 1), 0);
-  const newest = [...stock].sort((a, b) => (b.id || 0) - (a.id || 0)).slice(0, 3);
-
-  const Header = ({ title, to }) => (
-    <View style={s.catHeader}>
-      <Text style={s.sec}>{title}</Text>
-      {to && (
-        <TouchableOpacity onPress={() => goTab(to)}>
-          <Text style={s.link}>See all</Text>
-        </TouchableOpacity>
-      )}
-    </View>
-  );
 
   return (
-    <ScrollView contentContainerStyle={{ padding: 16, paddingTop: 4, paddingBottom: 40 }}>
-      {backupDue && (
-        <TouchableOpacity style={s.card} onPress={onSettings}>
-          <Text style={s.name}>Back up your data</Text>
-          <Text style={s.sub}>
-            {lastB ? `Your last backup was ${daysSince(lastB)} days ago.` : "You haven't made a backup yet."} Tap to open Settings.
-          </Text>
-        </TouchableOpacity>
-      )}
-      {attention.length > 0 && (
-        <View style={s.attentionCard}>
-          <View style={s.catHeader}>
-            <Text style={s.sec}>NEEDS ATTENTION</Text>
-            <Text style={s.sub}>{attention.length}</Text>
-          </View>
-          {attention.map(({ key, b, issue }) => (
-            <TouchableOpacity key={key} style={s.attentionRow} onPress={() => onOpen({ kind: 'builds', rec: b })}>
-              <View style={s.attentionDot} />
-              <Text style={[s.name, { flex: 1, fontSize: 15 }]} numberOfLines={1}>{b.name || '(unnamed)'}</Text>
-              <Text style={s.attentionIssue}>{issue}</Text>
-            </TouchableOpacity>
-          ))}
+    <ScrollView contentContainerStyle={s.page}>
+      <TouchableOpacity activeOpacity={0.7} style={s.hero} onPress={onProfit}>
+        <Text style={s.heroL}>Net profit in {monthName}</Text>
+        <Text style={[s.heroV, { color: net < 0 ? P.neg : P.text }]}>{money(net)}</Text>
+        <View style={s.statRow}>
+          <Stat label="Revenue" value={money(rev)} styles={s} />
+          <Stat label="Sold" value={String(soldCount)} styles={s} />
+          <Stat label="Expenses" value={money(expM)} styles={s} />
+          <Stat label="Margin" value={margin.toFixed(0) + '%'} styles={s} />
         </View>
-      )}
-      <TouchableOpacity activeOpacity={0.7} style={s.card} onPress={onProfit}>
-        <Text style={s.sub}>{monthName.toUpperCase()}</Text>
-        <Text style={[s.val, { fontSize: 34, color: net < 0 ? RED : GREEN }]}>{money(net)}</Text>
-        <Text style={s.sub}>net profit after expenses and losses</Text>
-        <View style={s.hr} />
-        <Line l="Revenue" v={money(rev)} styles={s} />
-        <Line l="Builds sold" v={String(soldCount)} styles={s} />
-        <Line l="Expenses" v={'-' + money(expM)} styles={s} />
-        <Line l="Profit margin" v={margin.toFixed(1) + '%'} styles={s} />
-        <Text style={[s.link, { marginTop: 8 }]}>View breakdown ›</Text>
       </TouchableOpacity>
 
-      <View style={s.tiles}>
+      <View style={s.actions}>
         {[
           ['hammer-outline', 'New build', () => onNew('builds')],
           ['cube-outline', 'Add part', () => onNew('inventory')],
           ['receipt-outline', 'Expense', () => onExpense()],
           ['calculator-outline', 'Max offer', () => onOffer()],
         ].map(([ic, label, fn]) => (
-          <TouchableOpacity key={label} style={s.tile} activeOpacity={0.7} onPress={() => { tick(); fn(); }}>
-            <View style={s.tileIcon}><Icon name={ic} size={22} color={P.link} /></View>
-            <Text style={s.tileT}>{label}</Text>
+          <TouchableOpacity key={label} style={s.action} activeOpacity={0.6} onPress={() => { tick(); fn(); }}>
+            <Icon name={ic} size={22} color={P.text} />
+            <Text style={s.actionT}>{label}</Text>
           </TouchableOpacity>
         ))}
       </View>
 
-      <Header title="PIPELINE" />
-      <View style={s.card}>
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-          {counts.map(([st, c]) => (
-            <TouchableOpacity key={st} style={{ alignItems: 'center', flex: 1 }} onPress={() => goTab('builds')}>
-              <Text style={s.val}>{c}</Text>
-              <Text style={s.sub}>{st}</Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-        {listed.length > 0 && (
-          <>
-            <View style={s.hr} />
-            <Line l={`Projected profit (${listed.length} listed)`} v={money(listedProfit)} color={listedProfit < 0 ? RED : GREEN} styles={s} />
-          </>
-        )}
-      </View>
-
-      {aging.length > 0 && (
-        <>
-          <Header title={`SITTING ${limit}+ DAYS (${aging.length})`} />
-          {aging.slice(0, 4).map((x) => (
-            <TouchableOpacity key={x.key} style={s.row} onPress={() => { tick(); onOpen({ kind: x.kind, rec: x.rec }); }}>
-              <Line l={x.name || '(unnamed)'} v={`${x.age} days`} bold styles={s} />
-              <Text style={s.sub}>{x.label}</Text>
-            </TouchableOpacity>
-          ))}
-        </>
+      {todo.length > 0 && (
+        <Section title="To do" detail={String(todo.length)} styles={s}>
+          <Group styles={s}>
+            {todoShown.map((x) => (
+              <TouchableOpacity key={x.key} activeOpacity={0.6} style={s.cell} onPress={() => { tick(); x.onPress(); }}>
+                <View style={s.todoDot} />
+                <View style={{ flex: 1 }}>
+                  <Text style={s.cellT} numberOfLines={1}>{x.name}</Text>
+                  <Text style={s.cellD} numberOfLines={1}>{x.issue}</Text>
+                </View>
+                <Icon name="chevron" size={14} color={P.faint} />
+              </TouchableOpacity>
+            ))}
+            {todo.length > 4 && (
+              <TouchableOpacity style={s.cell} onPress={() => { tick(); setShowAllTodo(!showAllTodo); }}>
+                <Text style={s.cellLink}>{showAllTodo ? 'Show less' : `Show ${todo.length - 4} more`}</Text>
+              </TouchableOpacity>
+            )}
+          </Group>
+        </Section>
       )}
 
-      <Header title="RECENT BUILDS" to="builds" />
-      {recent.length === 0 && <Text style={[s.sub, { marginBottom: 10 }]}>No builds yet. Tap + New build.</Text>}
-      {recent.map((b) => {
-        const r = buildProfit(b);
-        return (
-          <TouchableOpacity key={b.id} style={s.row} onPress={() => { tick(); onOpen({ kind: 'builds', rec: b }); }}>
-            <Text style={s.name}>{b.name || '(unnamed)'}</Text>
-            <Text style={s.sub}>
-              {statusOf(b)} · {money(buildTotal(b))} in parts{r.sp > 0 ? ' · profit ' + money(r.profit) : ''}
-            </Text>
-          </TouchableOpacity>
-        );
-      })}
+      <Section title="Pipeline" styles={s}>
+        <Group styles={s}>
+          <View style={s.pipe}>
+            {counts.map(([st, c]) => (
+              <TouchableOpacity key={st} style={s.pipeCol} activeOpacity={0.6} onPress={() => goTab('builds', st)} accessibilityLabel={`${c} ${st}. Show these builds.`}>
+                <Text style={[s.pipeN, !c && { color: P.faint }]}>{c}</Text>
+                <Text style={s.pipeL} numberOfLines={1}>{st}</Text>
+                <View style={[s.pipeBar, { backgroundColor: c ? STATUS_COLORS[st] : P.chip }]} />
+              </TouchableOpacity>
+            ))}
+          </View>
+          {listed.length > 0 && (
+            <View style={s.cell}>
+              <Text style={[s.cellD, { flex: 1, marginTop: 0 }]}>Profit if the {listed.length} listed sell</Text>
+              <Text style={[s.amount, { color: listedProfit < 0 ? P.neg : P.pos }]}>{signed(listedProfit)}</Text>
+            </View>
+          )}
+        </Group>
+      </Section>
 
-      <Header title="INVENTORY" to="inventory" />
-      <View style={s.card}>
-        <Line l="Parts in stock" v={`${units} unit${units === 1 ? '' : 's'}`} styles={s} />
-        <Line l="Stock at cost" v={money(stockCost)} styles={s} />
-        <Line l="Parts in unsold builds" v={money(inBuilds)} styles={s} />
-      </View>
-      {newest.map((p) => (
-        <TouchableOpacity key={p.id} style={s.row} onPress={() => { tick(); onOpen({ kind: 'inventory', rec: p }); }}>
-          <Text style={s.name}>{p.name || '(unnamed)'}</Text>
-          <Text style={s.sub}>
-            {p.category ? p.category + ' · ' : ''}qty {p.quantity || 1} · buy {money(n(p.buy_price))}
-          </Text>
-        </TouchableOpacity>
-      ))}
+      <Section title="Recent builds" action={builds.length ? 'See all' : null} onAction={() => goTab('builds')} styles={s}>
+        {recent.length === 0 ? (
+          <Text style={s.emptyLine}>No builds yet. Tap New build to start one.</Text>
+        ) : (
+          <Group styles={s}>
+            {recent.map((b) => {
+              const r = buildProfit(b);
+              const st = statusOf(b);
+              return (
+                <TouchableOpacity key={b.id} activeOpacity={0.6} style={s.cellTall} onPress={() => { tick(); onOpen({ kind: 'builds', rec: b }); }}>
+                  <View style={s.cellTop}>
+                    <Text style={[s.cellT, { flex: 1 }]} numberOfLines={1}>{b.name || 'Untitled build'}</Text>
+                    {r.sp > 0 && <Text style={[s.amount, { color: r.profit < 0 ? P.neg : P.pos }]}>{signed(r.profit)}</Text>}
+                  </View>
+                  <Meta items={[{ text: st, color: STATUS_COLORS[st] }, `${money(buildTotal(b))} in parts`]} styles={s} />
+                </TouchableOpacity>
+              );
+            })}
+          </Group>
+        )}
+      </Section>
+
+      <Section title="Inventory" action="See all" onAction={() => goTab('inventory')} styles={s}>
+        <Group styles={s} pad>
+          <Line l="Parts in stock" v={`${units} unit${units === 1 ? '' : 's'}`} styles={s} />
+          <Line l="Stock at cost" v={money(stockCost)} styles={s} />
+          <Line l="Parts in unsold builds" v={money(inBuilds)} styles={s} />
+        </Group>
+      </Section>
     </ScrollView>
   );
 }
-
-const Card = ({ label, value, big, styles: s }) => (
-  <View style={s.card}>
-    <Text style={s.sub}>{label}</Text>
-    <Text style={[s.val, big && { fontSize: 32 }]}>{value}</Text>
-  </View>
-);
 
 const FIELDS = {
   inventory: [
@@ -2746,161 +2520,380 @@ const FIELDS = {
 
 function Editor({ edit, onClose, onSave, onDelete, styles: s }) {
   const [rec, setRec] = useState(edit.rec);
+  const set = (k) => (t) => setRec({ ...rec, [k]: t });
+  const val = (k) => (rec[k] == null ? '' : String(rec[k]));
+  const askDelete = () =>
+    Alert.alert('Delete part?', `"${rec.name || 'This part'}" will be removed from inventory.`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: () => onDelete(rec.id) },
+    ]);
 
   return (
-    <Modal animationType="slide">
+    <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <SafeAreaView style={s.root}>
-        <ScrollView
-          contentContainerStyle={{ padding: 16 }}
-          keyboardShouldPersistTaps="handled">
-          {FIELDS.inventory.map(([k, label, num]) => (
-            <View key={k}>
-              <Text style={s.sub}>{label}</Text>
-              <TextInput
-                style={s.input}
-                value={rec[k] == null ? '' : String(rec[k])}
-                keyboardType={num ? 'decimal-pad' : 'default'}
-                onChangeText={(t) => setRec({ ...rec, [k]: t })}
-              />
-            </View>
-          ))}
-          <View style={s.chips}>
-            {INVENTORY_STATUSES.map((st) => (
-              <TouchableOpacity
-                key={st}
-                style={[s.chip, rec.status === st && s.chipOn]}
-                onPress={() => setRec({ ...rec, status: st })}>
-                <Text style={rec.status === st ? { color: '#fff' } : s.chipT}>
-                  {st}
-                </Text>
-              </TouchableOpacity>
-            ))}
+        <SheetHeader title={rec.id ? 'Edit part' : 'New part'} onCancel={onClose} onDone={() => onSave(rec)} styles={s} />
+        <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+          <Field label="Name" styles={s}>
+            <TextInput style={s.input} placeholder="RTX 3070 Founders Edition" placeholderTextColor={P.faint} value={val('name')} onChangeText={set('name')} />
+          </Field>
+          <Field label="Category" styles={s}>
+            <TextInput style={s.input} placeholder="GPU, CPU, Laptop..." placeholderTextColor={P.faint} value={val('category')} onChangeText={set('category')} />
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6, paddingTop: 8 }} keyboardShouldPersistTaps="handled">
+              {CATS.map((c) => {
+                const on = rec.category === c;
+                return (
+                  <TouchableOpacity key={c} style={[s.chipSm, on && s.chipOn]} onPress={() => { tick(); setRec({ ...rec, category: c }); }}>
+                    <Text style={[s.chipSmT, on && s.chipTOn]}>{c}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </Field>
+          <View style={s.fieldRow}>
+            <Field label="Quantity" styles={s} style={{ flex: 0.7 }}>
+              <TextInput style={[s.input, s.num]} keyboardType="number-pad" value={val('quantity')} onChangeText={set('quantity')} />
+            </Field>
+            <Field label="Paid" styles={s} style={{ flex: 1 }}>
+              <TextInput style={[s.input, s.num]} placeholder="$0.00" placeholderTextColor={P.faint} keyboardType="decimal-pad" value={val('buy_price')} onChangeText={set('buy_price')} />
+            </Field>
+            <Field label="Sold or listed at" styles={s} style={{ flex: 1.2 }}>
+              <TextInput style={[s.input, s.num]} placeholder="$0.00" placeholderTextColor={P.faint} keyboardType="decimal-pad" value={val('sell_price')} onChangeText={set('sell_price')} />
+            </Field>
           </View>
-          <TouchableOpacity style={s.btn} onPress={() => onSave(rec)}>
-            <Text style={s.btnT}>Save</Text>
-          </TouchableOpacity>
+          <Field label="Status" styles={s}>
+            <Segmented options={INVENTORY_STATUSES.map((st) => [st, st])} value={rec.status} onChange={(k) => setRec({ ...rec, status: k })} styles={s} />
+          </Field>
+          <Field label="Notes" styles={s}>
+            <TextInput style={[s.input, s.multi]} multiline value={val('notes')} onChangeText={set('notes')} />
+          </Field>
           {rec.id && (
-            <TouchableOpacity
-              style={[s.btn, { backgroundColor: '#c0392b' }]}
-              onPress={() => onDelete(rec.id)}>
-              <Text style={s.btnT}>Delete</Text>
-            </TouchableOpacity>
+            <Group styles={s} style={{ marginTop: 12 }}>
+              <Row title="Delete part" tone="danger" onPress={askDelete} styles={s} />
+            </Group>
           )}
-          <TouchableOpacity style={{ padding: 16 }} onPress={onClose}>
-            <Text style={[{ textAlign: 'center' }, s.link]}>Cancel</Text>
-          </TouchableOpacity>
         </ScrollView>
       </SafeAreaView>
     </Modal>
   );
 }
 
+// ---- Shared building blocks ----
+const signed = (v) => (v > 0 ? '+' : '') + money(v);
+
+const SheetHeader = ({ title, onCancel, onDone, doneLabel = 'Save', cancelLabel = 'Cancel', styles: s }) => (
+  <View style={s.sheetHead}>
+    <View style={s.sheetSide}>
+      {onCancel && (
+        <TouchableOpacity hitSlop={12} onPress={onCancel}>
+          <Text style={s.sheetCancel}>{cancelLabel}</Text>
+        </TouchableOpacity>
+      )}
+    </View>
+    <Text style={s.sheetTitle} numberOfLines={1}>{title}</Text>
+    <View style={[s.sheetSide, { alignItems: 'flex-end' }]}>
+      {onDone && (
+        <TouchableOpacity hitSlop={12} onPress={onDone}>
+          <Text style={s.sheetDone}>{doneLabel}</Text>
+        </TouchableOpacity>
+      )}
+    </View>
+  </View>
+);
+
+const Section = ({ title, detail, action, onAction, children, styles: s }) => (
+  <View style={s.section}>
+    {(title || action) && (
+      <View style={s.sectionHead}>
+        <Text style={s.sectionT}>{title}</Text>
+        {!!detail && <Text style={s.sectionD}>{detail}</Text>}
+        <View style={{ flex: 1 }} />
+        {!!action && (
+          <TouchableOpacity hitSlop={10} onPress={() => { tick(); onAction(); }}>
+            <Text style={s.sectionA}>{action}</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    )}
+    {children}
+  </View>
+);
+
+// A rounded surface; direct children get a hairline between them
+const Group = ({ children, styles: s, style, pad }) => {
+  const kids = React.Children.toArray(children);
+  return (
+    <View style={[s.group, pad && s.groupPad, style]}>
+      {pad
+        ? kids
+        : kids.map((k, i) => (
+            <React.Fragment key={k.key || i}>
+              {i > 0 && <View style={s.groupSep} />}
+              {k}
+            </React.Fragment>
+          ))}
+    </View>
+  );
+};
+
+const Row = ({ title, detail, value, onPress, right, chevron, tone, styles: s }) => {
+  const body = (
+    <View style={s.cell}>
+      <View style={{ flex: 1 }}>
+        <Text style={[s.cellT, tone === 'danger' && { color: P.neg }, tone === 'link' && { color: P.link }]}>{title}</Text>
+        {!!detail && <Text style={s.cellD}>{detail}</Text>}
+      </View>
+      {value != null && <Text style={s.cellV}>{value}</Text>}
+      {right}
+      {chevron && <Icon name="chevron" size={14} color={P.faint} />}
+    </View>
+  );
+  return onPress ? (
+    <TouchableOpacity activeOpacity={0.6} onPress={() => { tick(); onPress(); }}>{body}</TouchableOpacity>
+  ) : body;
+};
+
+const Field = ({ label, hint, children, style, styles: s }) => (
+  <View style={[s.field, style]}>
+    {!!label && <Text style={s.fieldL}>{label}</Text>}
+    {children}
+    {!!hint && <Text style={s.fieldH}>{hint}</Text>}
+  </View>
+);
+
+const Select = ({ value, options, selected, onPick, styles: s, align, compact }) => (
+  <MenuButton
+    styles={s}
+    align={align}
+    style={compact ? s.selectSm : s.select}
+    label={
+      <>
+        <Text style={[s.selectT, compact && { fontSize: 15 }]} numberOfLines={1}>{value}</Text>
+        <Icon name="chevron-down" size={13} color={P.sub} />
+      </>
+    }
+    options={options}
+    selected={selected}
+    onPick={onPick}
+  />
+);
+
+const Segmented = ({ options, value, onChange, styles: s, style }) => (
+  <View style={[s.seg, style]}>
+    {options.map(([k, l]) => {
+      const on = value === k;
+      return (
+        <TouchableOpacity key={k} style={[s.segBtn, on && s.segOn]} onPress={() => { tick(); onChange(k); }} accessibilityState={{ selected: on }}>
+          <Text style={[s.segT, on && s.segTOn]} numberOfLines={1}>{l}</Text>
+        </TouchableOpacity>
+      );
+    })}
+  </View>
+);
+
+const Button = ({ label, onPress, kind = 'primary', styles: s, style }) => (
+  <TouchableOpacity
+    activeOpacity={0.75}
+    style={[s.btn, kind === 'secondary' && s.btn2, style]}
+    onPress={onPress}>
+    <Text style={[s.btnT, kind === 'secondary' && s.btn2T]}>{label}</Text>
+  </TouchableOpacity>
+);
+
+const Stat = ({ label, value, color, styles: s }) => (
+  <View style={{ flex: 1 }}>
+    <Text style={s.statL} numberOfLines={1}>{label}</Text>
+    <Text style={[s.statV, color && { color }]} numberOfLines={1} adjustsFontSizeToFit>{value}</Text>
+  </View>
+);
+
+// Small facts under a row title, spaced apart rather than joined into one string
+const Meta = ({ items, styles: s }) => (
+  <View style={s.meta}>
+    {items.filter(Boolean).map((it, i) => {
+      const o = typeof it === 'string' ? { text: it } : it;
+      const color = o.color || (o.tone === 'warn' ? P.warn : o.tone === 'faint' ? P.faint : null);
+      return (
+        <Text key={i} style={[s.metaT, color && { color }, o.color && { fontWeight: '600' }]} numberOfLines={1}>
+          {o.text}
+        </Text>
+      );
+    })}
+  </View>
+);
+
+// The four build stages as one track, filled up to where the build is
+const StatusRail = ({ status, styles: s }) => {
+  const at = BUILD_STATUSES.indexOf(status);
+  const c = STATUS_COLORS[status] || P.faint;
+  return (
+    <View style={s.rail}>
+      {BUILD_STATUSES.map((st, k) => (
+        <View key={st} style={[s.railSeg, { backgroundColor: k <= at ? c : P.chip }]} />
+      ))}
+    </View>
+  );
+};
+
 const LIGHT = {
-  bg: '#F2F2F7', card: '#FFFFFF', text: '#111114', sub: '#6E6E76', btn: '#3B6FF0',
-  chip: '#E7E7EC', line: '#E3E3E8', link: '#3B6FF0', shadow: 0.07,
+  bg: '#EDF0F3', card: '#FFFFFF', raised: '#F4F6F8', text: '#14181D', sub: '#69727D', faint: '#A1A8B1',
+  line: '#E1E5EA', chip: '#E3E7EC', link: '#2F54EB', accentSoft: '#E5EAFD',
+  btn: '#14181D', btnT: '#FFFFFF', pos: '#11805A', neg: '#C2412D', warn: '#B86E00',
+  pop: '#FFFFFF', popLine: '#E6E9ED', shade: 'rgba(20,24,29,0.18)',
 };
 const DARK = {
-  bg: '#000000', card: '#1C1C1E', text: '#F5F5F7', sub: '#9A9AA2', btn: '#4C82FF',
-  chip: '#2C2C2E', line: '#303034', link: '#5B8DFF', shadow: 0,
+  bg: '#0D1013', card: '#171B20', raised: '#1E2329', text: '#EBEEF2', sub: '#8E97A2', faint: '#5D6671',
+  line: '#262C33', chip: '#262C33', link: '#7E96FF', accentSoft: '#1E2645',
+  btn: '#EBEEF2', btnT: '#0D1013', pos: '#3DBE89', neg: '#F2705B', warn: '#E5A33A',
+  pop: '#22272E', popLine: '#30373F', shade: 'rgba(0,0,0,0.45)',
 };
 P = LIGHT;
 
 const makeStyles = (c) => {
-  const lift = { shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: c.shadow, shadowRadius: 12, elevation: c.shadow ? 2 : 0 };
+  const tab = { fontVariant: ['tabular-nums'] };
   return StyleSheet.create({
     root: { flex: 1, backgroundColor: c.bg },
-    head: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingTop: 8, paddingBottom: 10 },
-    title: { color: c.text, fontSize: 30, fontWeight: '800', letterSpacing: -0.5 },
-    gear: { fontSize: 22, color: c.text },
-    gearBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: c.card, alignItems: 'center', justifyContent: 'center', ...lift },
+    head: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingTop: 10, paddingBottom: 8 },
+    title: { color: c.text, fontSize: 32, fontWeight: '700', letterSpacing: -0.8 },
+    iconBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: c.card, alignItems: 'center', justifyContent: 'center' },
+    page: { paddingHorizontal: 16, paddingTop: 4, paddingBottom: 48 },
 
-    row: { backgroundColor: c.card, padding: 14, borderRadius: 16, marginBottom: 10, ...lift },
-    rowTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-    rowBottom: { flexDirection: 'row', alignItems: 'center', marginTop: 6, gap: 10 },
-    rowRight: { color: c.text, fontSize: 15, fontWeight: '700' },
-    buildRow: { paddingVertical: 18, minHeight: 96 },
-    buildThumb: { width: 64, height: 64, borderRadius: 12, backgroundColor: c.chip },
-    buildMeta: { color: c.sub, fontSize: 12, marginTop: 4 },
-    attentionCard: { backgroundColor: c.card, padding: 15, borderRadius: 16, marginBottom: 10, ...lift },
-    attentionRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 7 },
-    attentionDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#F59E0B' },
-    attentionIssue: { color: c.sub, fontSize: 12 },
-    pill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
-    pillT: { fontSize: 12, fontWeight: '700' },
-    name: { color: c.text, fontSize: 17, fontWeight: '600' },
-    sub: { color: c.sub, fontSize: 13, marginTop: 2 },
-    empty: { textAlign: 'center', color: c.sub, fontSize: 15 },
-    emptyWrap: { alignItems: 'center', marginTop: 60, gap: 10 },
-    card: { backgroundColor: c.card, padding: 15, borderRadius: 16, marginBottom: 10, ...lift },
-    val: { color: c.text, fontSize: 26, fontWeight: '700' },
+    // Hero number
+    hero: { paddingHorizontal: 4, paddingTop: 8, paddingBottom: 6 },
+    heroL: { color: c.sub, fontSize: 15, fontWeight: '500' },
+    heroV: { color: c.text, fontSize: 44, fontWeight: '700', letterSpacing: -1.4, marginTop: 2, ...tab },
+    heroLink: { color: c.link, fontSize: 15, fontWeight: '500', marginTop: 12 },
+    statRow: { flexDirection: 'row', gap: 12, marginTop: 14 },
+    statL: { color: c.sub, fontSize: 12, fontWeight: '500' },
+    statV: { color: c.text, fontSize: 16, fontWeight: '600', marginTop: 2, ...tab },
 
-    searchWrap: { flexDirection: 'row', alignItems: 'center', backgroundColor: c.card, borderRadius: 12, paddingHorizontal: 12, gap: 8 },
-    searchInput: { flex: 1, color: c.text, fontSize: 16, paddingVertical: 11 },
-    sortBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: c.card, borderRadius: 12, paddingHorizontal: 14, height: 44 },
-    sortT: { color: c.link, fontSize: 15, fontWeight: '600' },
-    input: { color: c.text, backgroundColor: c.card, borderRadius: 10, borderWidth: StyleSheet.hairlineWidth, borderColor: c.line, paddingVertical: 11, paddingHorizontal: 12, fontSize: 16, marginBottom: 10, marginTop: 5 },
-    copyRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-    copyBtn: { backgroundColor: c.chip, borderRadius: 9, paddingHorizontal: 11, paddingVertical: 8, marginBottom: 10 },
-    copyT: { color: c.link, fontSize: 13, fontWeight: '700' },
-    btn: { backgroundColor: c.btn, paddingVertical: 15, borderRadius: 14, marginTop: 12 },
-    btnT: { color: '#fff', textAlign: 'center', fontWeight: '600', fontSize: 16 },
-    chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginVertical: 8 },
-    chip: { paddingVertical: 8, paddingHorizontal: 16, borderRadius: 999, backgroundColor: c.chip },
-    chipOn: { backgroundColor: c.btn },
-    chipT: { color: c.text },
+    // Quick actions
+    actions: { flexDirection: 'row', gap: 8, marginTop: 18 },
+    action: { flex: 1, backgroundColor: c.card, borderRadius: 14, paddingVertical: 14, alignItems: 'center', gap: 8 },
+    actionT: { color: c.text, fontSize: 12, fontWeight: '600' },
 
-    tabs: { flexDirection: 'row', backgroundColor: c.card, borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.line, paddingTop: 6, paddingBottom: 20, marginBottom: -20 },
-    tab: { flex: 1, alignItems: 'center', paddingVertical: 4, gap: 2 },
-    tabIcon: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
-    tabIconInactive: { position: 'absolute' },
+    // Sections and grouped lists
+    section: { marginTop: 26 },
+    sectionHead: { flexDirection: 'row', alignItems: 'baseline', gap: 8, paddingHorizontal: 4, marginBottom: 8 },
+    sectionT: { color: c.text, fontSize: 17, fontWeight: '600',letterSpacing: -0.2 },
+    sectionD: { color: c.sub, fontSize: 15, ...tab },
+    sectionA: { color: c.link, fontSize: 15, fontWeight: '500' },
+    group: { backgroundColor: c.card, borderRadius: 14, overflow: 'hidden' },
+    groupPad: { paddingHorizontal: 16, paddingVertical: 10 },
+    groupSep: { height: StyleSheet.hairlineWidth, backgroundColor: c.line, marginLeft: 16 },
+    groupLabel: { color: c.sub, fontSize: 13, fontWeight: '500', paddingHorizontal: 4, marginTop: 10, marginBottom: 6 },
+    cell: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, minHeight: 50, paddingVertical: 11 },
+    cellTall: { paddingHorizontal: 16, paddingVertical: 12 },
+    cellTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    cellT: { color: c.text, fontSize: 16, fontWeight: '500' },
+    cellD: { color: c.sub, fontSize: 13, marginTop: 2, lineHeight: 18 },
+    cellV: { color: c.sub, fontSize: 16, ...tab },
+    cellLink: { color: c.link, fontSize: 15, fontWeight: '500' },
+    cellInput: { color: c.text, fontSize: 16, textAlign: 'right', width: 84, paddingVertical: 6, ...tab },
+    amount: { color: c.text, fontSize: 16, fontWeight: '600', ...tab },
+    meta: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 12, rowGap: 2, marginTop: 4 },
+    metaT: { color: c.sub, fontSize: 13, ...tab },
+    emptyLine: { color: c.sub, fontSize: 15, paddingHorizontal: 4, lineHeight: 21 },
+    todoDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: c.warn },
+    hr: { height: StyleSheet.hairlineWidth, backgroundColor: c.line, marginVertical: 8 },
+    line: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12, paddingVertical: 6 },
+    lineL: { color: c.sub, fontSize: 15, flexShrink: 1 },
+    lineV: { color: c.text, fontSize: 15, fontWeight: '500', ...tab },
+
+    // Pipeline (signature)
+    pipe: { flexDirection: 'row', paddingHorizontal: 10, paddingTop: 14, paddingBottom: 14, gap: 6 },
+    pipeCol: { flex: 1, paddingHorizontal: 6 },
+    pipeN: { color: c.text, fontSize: 26, fontWeight: '700', letterSpacing: -0.6, ...tab },
+    pipeL: { color: c.sub, fontSize: 12, fontWeight: '500', marginTop: 1 },
+    pipeBar: { height: 4, borderRadius: 2, marginTop: 10 },
+    rail: { flexDirection: 'row', gap: 3, marginTop: 10 },
+    railSeg: { flex: 1, height: 3, borderRadius: 2 },
+
+    // Lists
+    listTools: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingTop: 2 },
+    searchWrap: { flex: 1, flexDirection: 'row', alignItems: 'center', backgroundColor: c.card, borderRadius: 12, paddingHorizontal: 12, gap: 8, height: 42 },
+    searchInput: { flex: 1, color: c.text, fontSize: 16, paddingVertical: 8 },
+    toolBtn: { width: 42, height: 42, borderRadius: 12, backgroundColor: c.card, alignItems: 'center', justifyContent: 'center' },
+    filterBar: { paddingHorizontal: 16, paddingVertical: 12, gap: 6 },
+    filter: { paddingVertical: 7, paddingHorizontal: 14, borderRadius: 999 },
+    filterOn: { backgroundColor: c.text },
+    filterT: { color: c.sub, fontSize: 14, fontWeight: '600' },
+    filterTOn: { color: c.bg },
+    listBody: { paddingHorizontal: 16, paddingBottom: 120, gap: 8 },
+    item: { backgroundColor: c.card, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 14 },
+    itemTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    itemName: { color: c.text, fontSize: 16, fontWeight: '600', flex: 1 },
+    thumb: { width: 48, height: 48, borderRadius: 10, backgroundColor: c.chip },
+    emptyWrap: { alignItems: 'center', marginTop: 72, gap: 12, paddingHorizontal: 32 },
+    empty: { textAlign: 'center', color: c.sub, fontSize: 15, lineHeight: 21 },
+
+    // Forms
+    sheetHead: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, height: 54, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.line, backgroundColor: c.bg },
+    sheetSide: { width: 80 },
+    sheetTitle: { flex: 1, textAlign: 'center', color: c.text, fontSize: 17, fontWeight: '600' },
+    sheetCancel: { color: c.sub, fontSize: 17 },
+    sheetDone: { color: c.link, fontSize: 17, fontWeight: '600' },
+    sheetBody: { padding: 16, paddingBottom: 80 },
+    field: { marginBottom: 14, minWidth: 0 },
+    fieldRow: { flexDirection: 'row', gap: 10 },
+    fieldL: { color: c.sub, fontSize: 13, fontWeight: '500', marginBottom: 6, paddingHorizontal: 2 },
+    fieldH: { color: c.sub, fontSize: 13, marginTop: 6, paddingHorizontal: 2, lineHeight: 18 },
+    input: { color: c.text, backgroundColor: c.card, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 14, fontSize: 16, minWidth: 0 },
+    num: { ...tab },
+    multi: { minHeight: 88, textAlignVertical: 'top', paddingTop: 12 },
+    select: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, backgroundColor: c.card, borderRadius: 12, paddingVertical: 13, paddingHorizontal: 14 },
+    selectSm: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: c.chip, borderRadius: 10, paddingVertical: 8, paddingHorizontal: 10 },
+    selectT: { color: c.text, fontSize: 16, flexShrink: 1 },
+    copyBtn: { backgroundColor: c.accentSoft, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
+    copyT: { color: c.link, fontSize: 14, fontWeight: '600' },
+    btn: { backgroundColor: c.btn, paddingVertical: 14, borderRadius: 12, alignItems: 'center' },
+    btnT: { color: c.btnT, fontWeight: '600', fontSize: 16 },
+    btn2: { backgroundColor: c.card },
+    btn2T: { color: c.text },
+    chip: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: 999, backgroundColor: c.card },
+    chipSm: { paddingVertical: 5, paddingHorizontal: 11, borderRadius: 999, backgroundColor: c.chip },
+    chipOn: { backgroundColor: c.text },
+    chipT: { color: c.text, fontSize: 14 },
+    chipSmT: { color: c.sub, fontSize: 13, fontWeight: '500' },
+    chipTOn: { color: c.bg, fontWeight: '600' },
+    seg: { flexDirection: 'row', backgroundColor: c.chip, borderRadius: 11, padding: 3 },
+    segBtn: { flex: 1, minHeight: 34, paddingHorizontal: 6, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
+    segOn: { backgroundColor: c.card, shadowColor: '#000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.08, shadowRadius: 2, elevation: 1 },
+    segT: { color: c.sub, fontSize: 14, fontWeight: '500' },
+    segTOn: { color: c.text, fontWeight: '600' },
+
+    // Build editor
+    partHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
+    partCat: { color: c.text, fontSize: 15, fontWeight: '600' },
+    partLink: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 4, paddingHorizontal: 10, borderRadius: 999, backgroundColor: c.raised },
+    partLinkT: { color: c.link, fontSize: 13, fontWeight: '600' },
+    partInput: { color: c.text, backgroundColor: c.raised, borderRadius: 10, paddingVertical: 10, paddingHorizontal: 12, fontSize: 15 },
+    partBlock: { paddingHorizontal: 16, paddingVertical: 12 },
+    footer: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 20, paddingVertical: 14, backgroundColor: c.card, borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.line },
+    footL: { color: c.sub, fontSize: 12, fontWeight: '500' },
+    footV: { color: c.text, fontSize: 18, fontWeight: '700', ...tab },
+    check: { width: 24, height: 24, borderRadius: 7, borderWidth: 1.5, borderColor: c.faint, alignItems: 'center', justifyContent: 'center' },
+    checkOn: { backgroundColor: c.pos, borderColor: c.pos },
+    photo: { width: 96, height: 96, borderRadius: 12, backgroundColor: c.chip },
+
+    // Tab bar
+    tabs: { flexDirection: 'row', backgroundColor: c.card, borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.line, paddingTop: 8, paddingBottom: 22, marginBottom: -22 },
+    tab: { flex: 1, alignItems: 'center', gap: 3 },
+    tabPill: { width: 54, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
+    tabPillOn: { backgroundColor: c.accentSoft },
     tabT: { fontSize: 11, fontWeight: '600', color: c.sub },
     tabOn: { color: c.link },
-    fab: { position: 'absolute', right: 20, bottom: 92, width: 58, height: 58, borderRadius: 29, backgroundColor: c.btn, justifyContent: 'center', alignItems: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.3, shadowRadius: 10, elevation: 6 },
-    fabT: { color: '#fff', fontSize: 30, marginTop: -2 },
+    fab: { position: 'absolute', right: 20, bottom: 96, width: 56, height: 56, borderRadius: 18, backgroundColor: c.btn, justifyContent: 'center', alignItems: 'center', shadowColor: '#000', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.22, shadowRadius: 12, elevation: 6 },
 
-    tiles: { flexDirection: 'row', gap: 10, marginBottom: 4 },
-    tile: { flex: 1, backgroundColor: c.card, borderRadius: 16, paddingVertical: 14, alignItems: 'center', gap: 8, ...lift },
-    tileIcon: { width: 42, height: 42, borderRadius: 21, backgroundColor: c.chip, alignItems: 'center', justifyContent: 'center' },
-    tileT: { color: c.text, fontSize: 12, fontWeight: '600' },
-
-    bHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 18, paddingVertical: 13, backgroundColor: c.card, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.line },
-    link: { color: c.link, fontSize: 16 },
-    catHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 2 },
-    sec: { color: c.sub, fontSize: 11, fontWeight: '700', letterSpacing: 0.8, marginTop: 18, marginBottom: 6 },
-    formSection: { color: c.sub, fontSize: 11, fontWeight: '800', letterSpacing: 1, marginTop: 4, marginBottom: 8 },
-    bRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-    bCat: { color: c.text, width: 58, fontWeight: '700' },
-    bName: { flex: 1, marginBottom: 8 },
-    bPrice: { width: 84, marginBottom: 8 },
-    miniPickBtn: { paddingVertical: 4, paddingHorizontal: 8 },
-    miniPickText: { color: c.link, fontSize: 13, fontWeight: '600' },
-    bTotal: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingVertical: 16, backgroundColor: c.card, borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.line },
-
-    seg: { flexDirection: 'row', margin: 16, marginBottom: 0, backgroundColor: c.chip, borderRadius: 12, padding: 3 },
-    editorNav: { flexDirection: 'row', marginHorizontal: 16, marginTop: 10, marginBottom: 2, padding: 3, backgroundColor: c.chip, borderRadius: 10 },
-    editorNavBtn: { flex: 1, minHeight: 34, paddingHorizontal: 6, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
-    editorNavOn: { backgroundColor: c.card, ...lift },
-    editorNavT: { color: c.sub, fontSize: 13, fontWeight: '600' },
-    editorNavTOn: { color: c.text, fontWeight: '700' },
-    segBtn: { flex: 1, paddingVertical: 10, borderRadius: 10 },
-    segOn: { backgroundColor: c.btn },
-    segT: { textAlign: 'center', fontWeight: '600', color: c.sub },
-    unit: { backgroundColor: c.card, paddingVertical: 13, paddingHorizontal: 14, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, borderColor: c.line },
-    unitT: { color: c.text, fontSize: 16, fontWeight: '700', textAlign: 'center' },
-    line: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 5 },
-    lineV: { color: c.text, fontSize: 15, fontWeight: '500' },
-    profitCard: { marginTop: 4, paddingVertical: 13 },
-    hr: { height: StyleSheet.hairlineWidth, backgroundColor: c.line, marginVertical: 8 },
-
-    popShadow: { position: 'absolute', shadowColor: '#000', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.35, shadowRadius: 20 },
-    popBlur: { borderRadius: 26, overflow: 'hidden', backgroundColor: 'rgba(28,28,30,0.97)', paddingVertical: 4 },
-    popRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', height: 52, paddingHorizontal: 22 },
-    popSep: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(255,255,255,0.18)' },
-    popT: { color: '#fff', fontSize: 17 },
-    quickMenuShade: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.16)' },
-    quickMenu: { position: 'absolute', width: 220, paddingVertical: 7, paddingHorizontal: 6, borderRadius: 18, backgroundColor: c.card, ...lift },
-    quickMenuTitle: { color: c.sub, fontSize: 12, fontWeight: '700', paddingHorizontal: 12, paddingVertical: 8 },
-    quickMenuRow: { minHeight: 42, justifyContent: 'center', paddingHorizontal: 12, borderRadius: 12 },
-    quickMenuText: { color: c.text, fontSize: 16, fontWeight: '600' },
+    // Menus
+    popShadow: { position: 'absolute', shadowColor: '#000', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.18, shadowRadius: 24, elevation: 8 },
+    popBlur: { borderRadius: 16, overflow: 'hidden', backgroundColor: c.pop, paddingVertical: 4 },
+    popRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 48, paddingHorizontal: 18, gap: 12 },
+    popSep: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.popLine },
+    popT: { color: c.text, fontSize: 16, flexShrink: 1 },
+    quickMenuShade: { ...StyleSheet.absoluteFillObject, backgroundColor: c.shade },
+    quickMenu: { position: 'absolute', width: 220, paddingVertical: 6, borderRadius: 16, backgroundColor: c.pop, shadowColor: '#000', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.18, shadowRadius: 24, elevation: 8 },
+    quickMenuTitle: { color: c.sub, fontSize: 13, fontWeight: '500', paddingHorizontal: 16, paddingVertical: 8 },
+    quickMenuRow: { minHeight: 46, justifyContent: 'center', paddingHorizontal: 16, borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.popLine },
+    quickMenuText: { color: c.text, fontSize: 16 },
   });
 };
