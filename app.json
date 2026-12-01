@@ -5,7 +5,7 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.dissonic.buildmanager",
@@ -33,12 +33,16 @@
           "backgroundColor": "#ffffff"
         }
       ],
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      "expo-web-browser"
     ],
     "extra": {
       "eas": {
         "projectId": "00b19a22-587e-4af3-bcf5-0112fe8af25d"
-      }
-    }
+      },
+      "supabaseUrl": "",
+      "supabaseAnonKey": ""
+    },
+    "scheme": "buildmanager"
   }
 }

@@ -21,6 +21,7 @@ import {
   Share,
   Linking,
   Platform,
+  AppState,
   useColorScheme,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -45,6 +46,54 @@ let XLSX = null;
 try { XLSX = require('xlsx'); } catch (e) {}
 let Constants = null;
 try { Constants = require('expo-constants').default; } catch (e) {}
+let createSupabase = null;
+try { require('react-native-url-polyfill/auto'); createSupabase = require('@supabase/supabase-js').createClient; } catch (e) {}
+let WebBrowser = null;
+try { WebBrowser = require('expo-web-browser'); } catch (e) {}
+
+// ---- Optional accounts ----
+// Sign-in and sync turn on once supabaseUrl and supabaseAnonKey are filled in under "extra" in app.json.
+// Setup steps: docs/accounts-setup.md
+const CLOUD = Constants?.expoConfig?.extra || {};
+const AUTH_REDIRECT = 'buildmanager://auth-callback';
+const SYNC_KEY = 'manager-sync';
+const supabase =
+  createSupabase && CLOUD.supabaseUrl && CLOUD.supabaseAnonKey
+    ? createSupabase(CLOUD.supabaseUrl, CLOUD.supabaseAnonKey, {
+        auth: { storage: AsyncStorage, autoRefreshToken: true, persistSession: true, detectSessionInUrl: false, flowType: 'pkce' },
+      })
+    : null;
+const urlParam = (url, k) => {
+  const m = String(url).match(new RegExp('[?&#]' + k + '=([^&#]+)'));
+  return m ? decodeURIComponent(m[1].replace(/\+/g, ' ')) : null;
+};
+// Opens the provider's sign-in page in a secure browser sheet and returns the new session (null if cancelled)
+async function signInWith(provider) {
+  if (!supabase) throw new Error('Accounts are not set up in this build.');
+  if (!WebBrowser) throw new Error('Sign-in needs expo-web-browser.');
+  const { data, error } = await supabase.auth.signInWithOAuth({ provider, options: { redirectTo: AUTH_REDIRECT, skipBrowserRedirect: true } });
+  if (error) throw error;
+  const res = await WebBrowser.openAuthSessionAsync(data.url, AUTH_REDIRECT);
+  if (res.type !== 'success') return null;
+  const code = urlParam(res.url, 'code');
+  if (!code) throw new Error(urlParam(res.url, 'error_description') || 'Sign-in did not finish. Try again.');
+  const { data: done, error: e2 } = await supabase.auth.exchangeCodeForSession(code);
+  if (e2) throw e2;
+  return done.session;
+}
+// One row per account holds the whole app data
+async function cloudPull(userId) {
+  const { data, error } = await supabase.from('app_data').select('data, updated_at').eq('user_id', userId).maybeSingle();
+  if (error) throw error;
+  return data;
+}
+async function cloudPush(userId, d) {
+  const at = new Date().toISOString();
+  const { error } = await supabase.from('app_data').upsert({ user_id: userId, data: d, updated_at: at });
+  if (error) throw error;
+  return Date.parse(at);
+}
+const hasAnyData = (d) => (d.builds || []).length + (d.inventory || []).length + (d.expenses || []).length > 0;
 let ContextMenu = null;
 const runningInExpoGo = Constants?.executionEnvironment === 'storeClient' || Constants?.appOwnership === 'expo';
 if (!runningInExpoGo) {
@@ -366,9 +415,19 @@ export default function App() {
   const scheme = useColorScheme();
   const [edit, setEdit] = useState(null);
   const [loaded, setLoaded] = useState(false);
+  const [session, setSession] = useState(null);
+  const [sync, setSync] = useState({ status: 'idle' });
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const sessionRef = useRef(null);
+  sessionRef.current = session;
+  const syncMeta = useRef({});
+  const pushTimer = useRef(null);
+  const reconciling = useRef(false);
 
   useEffect(() => {
     AsyncStorage.getItem(KEY).then(async (current) => {
+      try { syncMeta.current = JSON.parse((await AsyncStorage.getItem(SYNC_KEY)) || '{}'); } catch (e) {}
       const s = current ?? (await AsyncStorage.getItem(LEGACY_KEY));
       if (s && !current) AsyncStorage.setItem(KEY, s);
       setLoaded(true);
@@ -392,9 +451,135 @@ export default function App() {
     });
   }, []);
 
-  const save = (d) => {
+  // Keep data on this phone only (used when taking the cloud copy)
+  const keepLocal = (d) => {
     setData(d);
+    dataRef.current = d;
     AsyncStorage.setItem(KEY, JSON.stringify(d));
+  };
+  const setMeta = (patch) => {
+    syncMeta.current = { ...syncMeta.current, ...patch };
+    AsyncStorage.setItem(SYNC_KEY, JSON.stringify(syncMeta.current));
+  };
+  const pushNow = async (uid) => {
+    setSync({ status: 'syncing' });
+    try {
+      const at = await cloudPush(uid, dataRef.current);
+      setMeta({ userId: uid, syncedAt: at });
+      setSync({ status: 'synced', at });
+    } catch (e) {
+      setSync({ status: 'error', error: String(e.message || e) });
+    }
+  };
+  const save = (d) => {
+    keepLocal(d);
+    const uid = sessionRef.current?.user?.id;
+    if (!uid) return;
+    setMeta({ localChangedAt: Date.now() });
+    clearTimeout(pushTimer.current);
+    pushTimer.current = setTimeout(() => pushNow(uid), 2500);
+  };
+
+  // Decide which copy wins: the cloud row, this phone, or ask when both changed
+  const reconcile = async (uid) => {
+    if (reconciling.current) return;
+    reconciling.current = true;
+    let hold = false;
+    setSync({ status: 'syncing' });
+    try {
+      const meta = syncMeta.current;
+      const sameUser = meta.userId === uid;
+      const cloud = await cloudPull(uid);
+      const local = dataRef.current;
+      const takeCloud = () => {
+        const at = Date.parse(cloud.updated_at);
+        const d = cloud.data || {};
+        keepLocal({ ...EMPTY, ...d, settings: { ...EMPTY.settings, ...(d.settings || {}) } });
+        setMeta({ userId: uid, syncedAt: at, localChangedAt: at });
+        setSync({ status: 'synced', at });
+      };
+      if (!cloud) return await pushNow(uid);
+      if (!hasAnyData(local)) return takeCloud();
+      const cloudAt = Date.parse(cloud.updated_at);
+      const cloudNewer = !sameUser || cloudAt > (meta.syncedAt || 0);
+      const localDirty = !sameUser || (meta.localChangedAt || 0) > (meta.syncedAt || 0);
+      if (cloudNewer && localDirty) {
+        const c = cloud.data || {};
+        setSync({ status: 'waiting' });
+        hold = true;
+        const release = (fn) => () => { reconciling.current = false; fn(); };
+        Alert.alert(
+          'Which data should we keep?',
+          `Your account has ${(c.builds || []).length} builds and ${(c.inventory || []).length} parts, last saved ${fmtDate(cloudAt)}. ` +
+            `This phone has ${(local.builds || []).length} builds and ${(local.inventory || []).length} parts. The one you don't pick is replaced.`,
+          [
+            { text: 'Use account data', onPress: release(takeCloud) },
+            { text: "Use this phone's data", style: 'destructive', onPress: release(() => pushNow(uid)) },
+          ],
+          { cancelable: false }
+        );
+        return;
+      }
+      if (cloudNewer) return takeCloud();
+      if (localDirty) return await pushNow(uid);
+      setSync({ status: 'synced', at: meta.syncedAt });
+    } catch (e) {
+      setSync({ status: 'error', error: String(e.message || e) });
+    } finally {
+      if (!hold) reconciling.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (!supabase) return;
+    supabase.auth.getSession().then(({ data: d }) => setSession(d.session || null));
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, next) => setSession(next || null));
+    return () => sub.subscription.unsubscribe();
+  }, []);
+  const userId = session?.user?.id;
+  useEffect(() => {
+    if (!loaded || !userId) return;
+    reconcile(userId);
+    // Pick up changes made on another device when the app comes back to the front
+    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') reconcile(userId); });
+    return () => sub.remove();
+  }, [loaded, userId]);
+
+  const account = {
+    configured: !!supabase,
+    email: session?.user?.email,
+    provider: session?.user?.app_metadata?.provider,
+    sync,
+    signIn: async (provider) => {
+      try { await signInWith(provider); } catch (e) { Alert.alert('Could not sign in', String(e.message || e)); }
+    },
+    syncNow: () => userId && reconcile(userId),
+    signOut: () =>
+      Alert.alert('Sign out?', 'Your data stays on this phone. Syncing stops until you sign in again.', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Sign out', onPress: async () => { clearTimeout(pushTimer.current); await supabase.auth.signOut(); setSync({ status: 'idle' }); } },
+      ]),
+    deleteAccount: () =>
+      Alert.alert('Delete your account?', 'This permanently deletes your account and the copy of your data stored with it. Data on this phone stays. This cannot be undone.', [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete account',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              clearTimeout(pushTimer.current);
+              const { error } = await supabase.rpc('delete_my_account');
+              if (error) throw error;
+              await supabase.auth.signOut();
+              setMeta({ userId: null, syncedAt: 0 });
+              setSync({ status: 'idle' });
+              Alert.alert('Account deleted', 'Your account and its cloud data are gone. Everything on this phone is still here.');
+            } catch (e) {
+              Alert.alert('Could not delete account', String(e.message || e));
+            }
+          },
+        },
+      ]),
   };
 
   const upsertInventoryItem = (rec) => {
@@ -626,6 +811,7 @@ export default function App() {
       {showSettings && (
         <SettingsScreen
           data={data}
+          account={account}
           styles={s}
           onChange={setPrefs}
           onRestore={restore}
@@ -984,6 +1170,7 @@ function MenuButton({
 
 function SettingsScreen({
   data,
+  account = {},
   onChange,
   onRestore,
   onImportEbay,
@@ -1211,6 +1398,8 @@ function SettingsScreen({
       <SafeAreaView style={s.root}>
         <SheetHeader title="Settings" onDone={onClose} doneLabel="Done" styles={s} />
         <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+          <AccountSection account={account} styles={s} />
+
           <Section title="Appearance" styles={s}>
             <Group styles={s}>
               <View style={{ padding: 12 }}>
@@ -2747,6 +2936,51 @@ function Editor({ edit, onClose, onSave, onDelete, styles: s }) {
   );
 }
 
+function AccountSection({ account: a, styles: s }) {
+  if (!a.configured) {
+    return (
+      <Section title="Account" styles={s}>
+        <Group styles={s}>
+          <Row title="Accounts are not set up yet" detail="Add your Supabase project to app.json to turn on sign-in. Steps are in docs/accounts-setup.md." styles={s} />
+        </Group>
+      </Section>
+    );
+  }
+  if (!a.email) {
+    return (
+      <Section title="Account" styles={s}>
+        <Text style={[s.fieldH, { marginTop: 0, marginBottom: 12 }]}>
+          Optional. Sign in to sync between devices and keep a copy of your data in your account. Photos stay on this phone.
+        </Text>
+        <TouchableOpacity style={[s.btn, s.authBtn, s.authApple]} activeOpacity={0.8} onPress={() => a.signIn('apple')} accessibilityLabel="Continue with Apple">
+          <Text style={[s.btnT, { color: '#fff' }]}>Continue with Apple</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={[s.btn, s.authBtn, s.authGoogle]} activeOpacity={0.8} onPress={() => a.signIn('google')} accessibilityLabel="Continue with Google">
+          <Text style={[s.btnT, { color: '#1F1F1F' }]}>Continue with Google</Text>
+        </TouchableOpacity>
+      </Section>
+    );
+  }
+  const st = a.sync || {};
+  const status =
+    st.status === 'syncing' ? 'Syncing...'
+    : st.status === 'waiting' ? 'Waiting for you to pick which data to keep'
+    : st.status === 'error' ? 'Sync failed: ' + st.error
+    : st.at ? `Synced ${daysSince(st.at) === 0 ? 'today at ' + new Date(st.at).toLocaleTimeString('default', { hour: 'numeric', minute: '2-digit' }) : fmtDate(st.at)}`
+    : 'Signed in';
+  const via = a.provider ? `Signed in with ${a.provider === 'google' ? 'Google' : a.provider === 'apple' ? 'Apple' : a.provider}` : null;
+  return (
+    <Section title="Account" styles={s}>
+      <Group styles={s}>
+        <Row title={a.email} detail={via} styles={s} />
+        <Row title="Sync now" detail={status} tone="link" onPress={a.syncNow} styles={s} />
+        <Row title="Sign out" tone="link" onPress={a.signOut} styles={s} />
+        <Row title="Delete account" tone="danger" onPress={a.deleteAccount} styles={s} />
+      </Group>
+    </Section>
+  );
+}
+
 // ---- Shared building blocks ----
 const signed = (v) => (v > 0 ? '+' : '') + money(v);
 
@@ -3018,6 +3252,9 @@ const makeStyles = (c) => {
     btn: { backgroundColor: c.btn, paddingVertical: 14, borderRadius: 12, alignItems: 'center' },
     btnT: { color: c.btnT, fontWeight: '600', fontSize: 16 },
     btn2: { backgroundColor: c.card },
+    authBtn: { marginBottom: 10, minHeight: 50, justifyContent: 'center' },
+    authApple: { backgroundColor: '#000000', borderWidth: 1, borderColor: c.bg === '#0D1013' ? '#3A4048' : '#000000' },
+    authGoogle: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#DADCE0' },
     btn2T: { color: c.text },
     chip: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: 999, backgroundColor: c.card },
     chipSm: { paddingVertical: 5, paddingHorizontal: 11, borderRadius: 999, backgroundColor: c.chip },
