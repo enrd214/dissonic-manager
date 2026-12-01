@@ -257,7 +257,7 @@ function keepPhoto(uri, i) {
   try {
     if (!FS) return uri;
     const name = `photo-${Date.now()}-${i}.jpg`;
-    new FS.File(uri).copy(new FS.File(FS.Paths.document, name));
+    new FS.File(uri).copySync(new FS.File(FS.Paths.document, name));
     return name;
   } catch (e) {
     return uri;
@@ -2304,7 +2304,7 @@ async function shareCsv(csv, label) {
     const f = new FS.File(FS.Paths.cache, `panda-${label}.csv`);
     if (f.exists) f.delete();
     f.create();
-    f.write(csv);
+    f.writeSync(csv);
     await Share.share({ url: f.uri });
   } catch (e) {
     await Share.share({ message: csv });
