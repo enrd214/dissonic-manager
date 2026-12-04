@@ -22,6 +22,7 @@ import {
   Linking,
   Platform,
   AppState,
+  Keyboard,
   useColorScheme,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -1397,7 +1398,7 @@ function SettingsScreen({
     <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <SafeAreaView style={s.root}>
         <SheetHeader title="Settings" onDone={onClose} doneLabel="Done" styles={s} />
-        <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+        <FormScroll contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
           <AccountSection account={account} styles={s} />
 
           <Section title="Appearance" styles={s}>
@@ -1488,13 +1489,13 @@ function SettingsScreen({
               </View>
             )}
           </Section>
-        </ScrollView>
+        </FormScroll>
 
         {showFees && (
           <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setShowFees(false)}>
             <SafeAreaView style={s.root}>
               <SheetHeader title="Platform fees" onDone={() => setShowFees(false)} doneLabel="Done" styles={s} />
-              <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+              <FormScroll contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
                 <Group styles={s}>
                   {PLATFORMS.map((p) => (
                     <Row
@@ -1511,7 +1512,7 @@ function SettingsScreen({
                   ))}
                 </Group>
                 <Text style={s.fieldH}>Leave a fee blank to keep whatever the build already has.</Text>
-              </ScrollView>
+              </FormScroll>
             </SafeAreaView>
           </Modal>
         )}
@@ -1520,7 +1521,7 @@ function SettingsScreen({
           <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setAutoList(null)}>
             <SafeAreaView style={s.root}>
               <SheetHeader title="Daily backups" onDone={() => setAutoList(null)} doneLabel="Done" styles={s} />
-              <ScrollView contentContainerStyle={s.sheetBody}>
+              <FormScroll contentContainerStyle={s.sheetBody}>
                 {autoList.length === 0 ? (
                   <Text style={s.emptyLine}>No daily backups yet. One is saved the first time you open the app each day.</Text>
                 ) : (
@@ -1538,7 +1539,7 @@ function SettingsScreen({
                     ))}
                   </Group>
                 )}
-              </ScrollView>
+              </FormScroll>
             </SafeAreaView>
           </Modal>
         )}
@@ -1547,7 +1548,7 @@ function SettingsScreen({
           <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setShowEbayModal(false)}>
             <SafeAreaView style={s.root}>
               <SheetHeader title="Import eBay orders" onCancel={() => setShowEbayModal(false)} onDone={processEbayImport} doneLabel="Import" styles={s} />
-              <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+              <FormScroll contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
                 <Text style={[s.cellD, { marginBottom: 12, fontSize: 15, lineHeight: 21 }]}>
                   Paste your eBay Seller Hub CSV rows or order text. Non-PC items like clothing and media are skipped, and hardware is sorted into categories.
                 </Text>
@@ -1561,7 +1562,7 @@ function SettingsScreen({
                   autoCapitalize="none"
                   autoCorrect={false}
                 />
-              </ScrollView>
+              </FormScroll>
             </SafeAreaView>
           </Modal>
         )}
@@ -1632,7 +1633,7 @@ function BuildEditor({
         {sub === 'details' ? (
           <DetailsTab b={b} setB={setB} styles={s} />
         ) : sub === 'sell' ? (
-          <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+          <FormScroll contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
             <Field label="Status" styles={s}>
               <Segmented options={BUILD_STATUSES.map((st) => [st, st])} value={statusOf(b)} onChange={(k) => setB({ ...b, status: k })} styles={s} />
             </Field>
@@ -1715,9 +1716,9 @@ function BuildEditor({
               <Line l="Profit" v={money(r.profit)} bold color={r.profit < 0 ? P.neg : P.pos} styles={s} />
               <Line l="Margin" v={r.margin.toFixed(1) + '%'} styles={s} />
             </Group>
-          </ScrollView>
+          </FormScroll>
         ) : (
-          <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+          <FormScroll contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
             <Field label="Build name" styles={s}>
               <TextInput style={s.input} placeholder="Name this build" placeholderTextColor={P.faint} value={b.name || ''} onChangeText={(t) => setB({ ...b, name: t })} />
             </Field>
@@ -1782,7 +1783,7 @@ function BuildEditor({
                 <Row title="Delete build" tone="danger" onPress={() => confirmDelete(b, onDelete)} styles={s} />
               </Group>
             )}
-          </ScrollView>
+          </FormScroll>
         )}
 
         <View style={s.footer}>
@@ -1851,7 +1852,7 @@ function ProfitBreakdown({ builds, expenses = [], styles: s, onClose }) {
     <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <SafeAreaView style={s.root}>
         <SheetHeader title="Profit" onDone={onClose} doneLabel="Done" styles={s} />
-        <ScrollView contentContainerStyle={s.sheetBody}>
+        <FormScroll contentContainerStyle={s.sheetBody}>
           <Segmented options={[['month', 'Month'], ['year', 'Year']]} value={mode} onChange={setMode} styles={s} />
 
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 16 }}>
@@ -1957,7 +1958,7 @@ function ProfitBreakdown({ builds, expenses = [], styles: s, onClose }) {
               </Group>
             )}
           </Section>
-        </ScrollView>
+        </FormScroll>
       </SafeAreaView>
     </Modal>
   );
@@ -1989,7 +1990,7 @@ function MaxOffer({ prefs, fee: defaultFee, styles: s, onClose }) {
     <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <SafeAreaView style={s.root}>
         <SheetHeader title="Max offer" onDone={onClose} doneLabel="Done" styles={s} />
-        <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+        <FormScroll contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
           <View style={[s.hero, { paddingTop: 4, paddingBottom: 18 }]}>
             <Text style={s.heroL}>Most you should pay</Text>
             <Text style={[s.heroV, { color: sp > 0 && max < 0 ? P.neg : P.text }]}>{sp > 0 ? money(Math.max(max, 0)) : '$0.00'}</Text>
@@ -2041,7 +2042,7 @@ function MaxOffer({ prefs, fee: defaultFee, styles: s, onClose }) {
               </Group>
             )}
           </Section>
-        </ScrollView>
+        </FormScroll>
       </SafeAreaView>
     </Modal>
   );
@@ -2098,7 +2099,7 @@ function DetailsTab({ b, setB, styles: s }) {
   };
 
   return (
-    <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+    <FormScroll contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
       <Section title="Test checklist" detail={done === CHECKLIST.length ? 'Ready to list' : `${done} of ${CHECKLIST.length}`} styles={s}>
         <Group styles={s}>
           {CHECKLIST.map((label, i) => (
@@ -2189,7 +2190,7 @@ function DetailsTab({ b, setB, styles: s }) {
           </SafeAreaView>
         </Modal>
       )}
-    </ScrollView>
+    </FormScroll>
   );
 }
 
@@ -2536,7 +2537,7 @@ function ExpenseEditor({ rec, builds, dark, styles: s, onSave, onDelete, onClose
     <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <SafeAreaView style={s.root}>
         <SheetHeader title={r.id ? 'Edit expense' : 'New expense'} onCancel={onClose} onDone={save} styles={s} />
-        <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+        <FormScroll contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
           <Field label="Name" styles={s}>
             <TextInput style={s.input} placeholder="Thermal paste, tape gun, Adobe..." placeholderTextColor={P.faint} value={r.name} onChangeText={(t) => setR({ ...r, name: t })} />
           </Field>
@@ -2595,7 +2596,7 @@ function ExpenseEditor({ rec, builds, dark, styles: s, onSave, onDelete, onClose
               )}
             </Group>
           ) : null}
-        </ScrollView>
+        </FormScroll>
       </SafeAreaView>
     </Modal>
   );
@@ -2891,7 +2892,7 @@ function Editor({ edit, onClose, onSave, onDelete, styles: s }) {
     <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
       <SafeAreaView style={s.root}>
         <SheetHeader title={rec.id ? 'Edit part' : 'New part'} onCancel={onClose} onDone={() => onSave(rec)} styles={s} />
-        <ScrollView contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+        <FormScroll contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
           <Field label="Name" styles={s}>
             <TextInput style={s.input} placeholder="RTX 3070 Founders Edition" placeholderTextColor={P.faint} value={val('name')} onChangeText={set('name')} />
           </Field>
@@ -2930,7 +2931,7 @@ function Editor({ edit, onClose, onSave, onDelete, styles: s }) {
               <Row title="Delete part" tone="danger" onPress={askDelete} styles={s} />
             </Group>
           )}
-        </ScrollView>
+        </FormScroll>
       </SafeAreaView>
     </Modal>
   );
@@ -2982,6 +2983,38 @@ function AccountSection({ account: a, styles: s }) {
 }
 
 // ---- Shared building blocks ----
+
+// Scroll view for forms. When the keyboard opens, or you tap another field while it is open,
+// it scrolls so the field you are typing in sits just above the keyboard.
+const FormScroll = ({ children, onScroll, ...props }) => {
+  const ref = useRef(null);
+  const offset = useRef(0);
+  const reveal = (keyboardTop) => {
+    const input = TextInput.State?.currentlyFocusedInput?.();
+    if (!input || !ref.current || !keyboardTop) return;
+    input.measureInWindow((x, y, w, h) => {
+      const overlap = y + h + 24 - keyboardTop;
+      if (overlap > 0) ref.current.scrollTo({ y: offset.current + overlap, animated: true });
+    });
+  };
+  useEffect(() => {
+    const sub = Keyboard.addListener('keyboardDidShow', (e) => reveal(e.endCoordinates?.screenY));
+    return () => sub.remove();
+  }, []);
+  return (
+    <ScrollView
+      ref={ref}
+      automaticallyAdjustKeyboardInsets
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="interactive"
+      scrollEventThrottle={16}
+      onScroll={(e) => { offset.current = e.nativeEvent.contentOffset.y; onScroll && onScroll(e); }}
+      onTouchEnd={() => setTimeout(() => { const m = Keyboard.metrics?.(); if (m) reveal(m.screenY); }, 300)}
+      {...props}>
+      {children}
+    </ScrollView>
+  );
+};
 const signed = (v) => (v > 0 ? '+' : '') + money(v);
 
 const SheetHeader = ({ title, onCancel, onDone, doneLabel = 'Save', cancelLabel = 'Cancel', styles: s }) => (
