@@ -34,14 +34,18 @@
         }
       ],
       "@react-native-community/datetimepicker",
-      "expo-web-browser"
+      [
+        "react-native-cloud-storage",
+        {
+          "iCloudContainerEnvironment": "Production"
+        }
+      ]
     ],
     "extra": {
       "eas": {
         "projectId": "00b19a22-587e-4af3-bcf5-0112fe8af25d"
       },
-      "supabaseUrl": "",
-      "supabaseAnonKey": ""
+      "googleIosClientId": ""
     },
     "scheme": "buildmanager"
   }

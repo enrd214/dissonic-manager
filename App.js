@@ -47,54 +47,6 @@ let XLSX = null;
 try { XLSX = require('xlsx'); } catch (e) {}
 let Constants = null;
 try { Constants = require('expo-constants').default; } catch (e) {}
-let createSupabase = null;
-try { require('react-native-url-polyfill/auto'); createSupabase = require('@supabase/supabase-js').createClient; } catch (e) {}
-let WebBrowser = null;
-try { WebBrowser = require('expo-web-browser'); } catch (e) {}
-
-// ---- Optional accounts ----
-// Sign-in and sync turn on once supabaseUrl and supabaseAnonKey are filled in under "extra" in app.json.
-// Setup steps: docs/accounts-setup.md
-const CLOUD = Constants?.expoConfig?.extra || {};
-const AUTH_REDIRECT = 'buildmanager://auth-callback';
-const SYNC_KEY = 'manager-sync';
-const supabase =
-  createSupabase && CLOUD.supabaseUrl && CLOUD.supabaseAnonKey
-    ? createSupabase(CLOUD.supabaseUrl, CLOUD.supabaseAnonKey, {
-        auth: { storage: AsyncStorage, autoRefreshToken: true, persistSession: true, detectSessionInUrl: false, flowType: 'pkce' },
-      })
-    : null;
-const urlParam = (url, k) => {
-  const m = String(url).match(new RegExp('[?&#]' + k + '=([^&#]+)'));
-  return m ? decodeURIComponent(m[1].replace(/\+/g, ' ')) : null;
-};
-// Opens the provider's sign-in page in a secure browser sheet and returns the new session (null if cancelled)
-async function signInWith(provider) {
-  if (!supabase) throw new Error('Accounts are not set up in this build.');
-  if (!WebBrowser) throw new Error('Sign-in needs expo-web-browser.');
-  const { data, error } = await supabase.auth.signInWithOAuth({ provider, options: { redirectTo: AUTH_REDIRECT, skipBrowserRedirect: true } });
-  if (error) throw error;
-  const res = await WebBrowser.openAuthSessionAsync(data.url, AUTH_REDIRECT);
-  if (res.type !== 'success') return null;
-  const code = urlParam(res.url, 'code');
-  if (!code) throw new Error(urlParam(res.url, 'error_description') || 'Sign-in did not finish. Try again.');
-  const { data: done, error: e2 } = await supabase.auth.exchangeCodeForSession(code);
-  if (e2) throw e2;
-  return done.session;
-}
-// One row per account holds the whole app data
-async function cloudPull(userId) {
-  const { data, error } = await supabase.from('app_data').select('data, updated_at').eq('user_id', userId).maybeSingle();
-  if (error) throw error;
-  return data;
-}
-async function cloudPush(userId, d) {
-  const at = new Date().toISOString();
-  const { error } = await supabase.from('app_data').upsert({ user_id: userId, data: d, updated_at: at });
-  if (error) throw error;
-  return Date.parse(at);
-}
-const hasAnyData = (d) => (d.builds || []).length + (d.inventory || []).length + (d.expenses || []).length > 0;
 let ContextMenu = null;
 const runningInExpoGo = Constants?.executionEnvironment === 'storeClient' || Constants?.appOwnership === 'expo';
 if (!runningInExpoGo) {
@@ -104,6 +56,58 @@ let NativeContextMenu = null;
 if (!runningInExpoGo && Platform.OS === 'ios') {
   try { NativeContextMenu = require('./modules/native-context-menu/src/NativeContextMenu').default; } catch (e) {}
 }
+let CloudLib = null;
+try { CloudLib = require('react-native-cloud-storage'); } catch (e) {}
+let GoogleSignin = null;
+try { GoogleSignin = require('@react-native-google-signin/google-signin').GoogleSignin; } catch (e) {}
+
+// ---- Sync through the user's own iCloud or Google Drive ----
+// There is no server. The app keeps one hidden file in the user's iCloud (iPhone only) or in the
+// private app folder of their Google Drive. Google turns on once googleIosClientId is set under
+// "extra" in app.json. Setup steps: docs/sync-setup.md
+const CLOUD = Constants?.expoConfig?.extra || {};
+const SYNC_KEY = 'manager-sync';
+const CLOUD_FILE = '/build-manager-data.json';
+const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+const ICLOUD_OK = Platform.OS === 'ios' && !!CloudLib && !runningInExpoGo;
+const GOOGLE_OK = !!GoogleSignin && !!CloudLib && !!CLOUD.googleIosClientId && !runningInExpoGo;
+if (GOOGLE_OK) {
+  try { GoogleSignin.configure({ iosClientId: CLOUD.googleIosClientId, scopes: [DRIVE_SCOPE] }); } catch (e) {}
+}
+const cloudStores = {};
+function cloudStore(provider) {
+  if (!cloudStores[provider]) {
+    const { CloudStorage, CloudStorageProvider, CloudStorageScope } = CloudLib;
+    cloudStores[provider] =
+      provider === 'icloud'
+        ? new CloudStorage(CloudStorageProvider.ICloud, { scope: CloudStorageScope.AppData })
+        : new CloudStorage(CloudStorageProvider.GoogleDrive, {
+            scope: CloudStorageScope.AppData,
+            accessToken: async () => (await GoogleSignin.getTokens()).accessToken,
+          });
+  }
+  return cloudStores[provider];
+}
+async function cloudPull(provider) {
+  const store = cloudStore(provider);
+  if (provider === 'icloud') {
+    try { await store.downloadFile(CLOUD_FILE); } catch (e) {}
+  }
+  if (!(await store.exists(CLOUD_FILE))) return null;
+  const saved = JSON.parse(await store.readFile(CLOUD_FILE));
+  return { data: saved.data || {}, savedAt: saved.savedAt || 0 };
+}
+async function cloudPush(provider, d) {
+  const savedAt = Date.now();
+  await cloudStore(provider).writeFile(CLOUD_FILE, JSON.stringify({ savedAt, data: d }));
+  return savedAt;
+}
+async function cloudDelete(provider) {
+  const store = cloudStore(provider);
+  if (await store.exists(CLOUD_FILE)) await store.unlink(CLOUD_FILE);
+}
+const hasAnyData = (d) => (d.builds || []).length + (d.inventory || []).length + (d.expenses || []).length > 0;
+
 const keyStore = {
   get: () =>
     SecureStore
@@ -416,12 +420,12 @@ export default function App() {
   const scheme = useColorScheme();
   const [edit, setEdit] = useState(null);
   const [loaded, setLoaded] = useState(false);
-  const [session, setSession] = useState(null);
+  const [cloud, setCloud] = useState(null); // { provider: 'icloud' | 'google', id, email }
   const [sync, setSync] = useState({ status: 'idle' });
   const dataRef = useRef(data);
   dataRef.current = data;
-  const sessionRef = useRef(null);
-  sessionRef.current = session;
+  const cloudRef = useRef(null);
+  cloudRef.current = cloud;
   const syncMeta = useRef({});
   const pushTimer = useRef(null);
   const reconciling = useRef(false);
@@ -462,11 +466,11 @@ export default function App() {
     syncMeta.current = { ...syncMeta.current, ...patch };
     AsyncStorage.setItem(SYNC_KEY, JSON.stringify(syncMeta.current));
   };
-  const pushNow = async (uid) => {
+  const pushNow = async (c) => {
     setSync({ status: 'syncing' });
     try {
-      const at = await cloudPush(uid, dataRef.current);
-      setMeta({ userId: uid, syncedAt: at });
+      const at = await cloudPush(c.provider, dataRef.current);
+      setMeta({ userId: c.id, provider: c.provider, syncedAt: at });
       setSync({ status: 'synced', at });
     } catch (e) {
       setSync({ status: 'error', error: String(e.message || e) });
@@ -474,55 +478,57 @@ export default function App() {
   };
   const save = (d) => {
     keepLocal(d);
-    const uid = sessionRef.current?.user?.id;
-    if (!uid) return;
+    const c = cloudRef.current;
+    if (!c) return;
     setMeta({ localChangedAt: Date.now() });
     clearTimeout(pushTimer.current);
-    pushTimer.current = setTimeout(() => pushNow(uid), 2500);
+    pushTimer.current = setTimeout(() => pushNow(c), 2500);
   };
 
-  // Decide which copy wins: the cloud row, this phone, or ask when both changed
-  const reconcile = async (uid) => {
-    if (reconciling.current) return;
+  // Decide which copy wins: the cloud file, this phone, or ask when both changed
+  const reconcile = async (c) => {
+    if (!c || reconciling.current) return;
     reconciling.current = true;
     let hold = false;
     setSync({ status: 'syncing' });
     try {
+      if (c.provider === 'icloud' && !(await cloudStore('icloud').isCloudAvailable())) {
+        throw new Error('iCloud is not available. Check that you are signed in to iCloud and iCloud Drive is on in the iPhone Settings app.');
+      }
       const meta = syncMeta.current;
-      const sameUser = meta.userId === uid;
-      const cloud = await cloudPull(uid);
+      const sameAccount = meta.userId === c.id;
+      const remote = await cloudPull(c.provider);
       const local = dataRef.current;
       const takeCloud = () => {
-        const at = Date.parse(cloud.updated_at);
-        const d = cloud.data || {};
+        const d = remote.data;
         keepLocal({ ...EMPTY, ...d, settings: { ...EMPTY.settings, ...(d.settings || {}) } });
-        setMeta({ userId: uid, syncedAt: at, localChangedAt: at });
-        setSync({ status: 'synced', at });
+        setMeta({ userId: c.id, provider: c.provider, syncedAt: remote.savedAt, localChangedAt: remote.savedAt });
+        setSync({ status: 'synced', at: remote.savedAt });
       };
-      if (!cloud) return await pushNow(uid);
+      if (!remote) return await pushNow(c);
       if (!hasAnyData(local)) return takeCloud();
-      const cloudAt = Date.parse(cloud.updated_at);
-      const cloudNewer = !sameUser || cloudAt > (meta.syncedAt || 0);
-      const localDirty = !sameUser || (meta.localChangedAt || 0) > (meta.syncedAt || 0);
+      const cloudNewer = !sameAccount || remote.savedAt > (meta.syncedAt || 0);
+      const localDirty = !sameAccount || (meta.localChangedAt || 0) > (meta.syncedAt || 0);
       if (cloudNewer && localDirty) {
-        const c = cloud.data || {};
+        const r = remote.data;
+        const where = c.provider === 'icloud' ? 'iCloud' : 'Google Drive';
         setSync({ status: 'waiting' });
         hold = true;
         const release = (fn) => () => { reconciling.current = false; fn(); };
         Alert.alert(
           'Which data should we keep?',
-          `Your account has ${(c.builds || []).length} builds and ${(c.inventory || []).length} parts, last saved ${fmtDate(cloudAt)}. ` +
+          `${where} has ${(r.builds || []).length} builds and ${(r.inventory || []).length} parts, saved ${fmtDate(remote.savedAt)}. ` +
             `This phone has ${(local.builds || []).length} builds and ${(local.inventory || []).length} parts. The one you don't pick is replaced.`,
           [
-            { text: 'Use account data', onPress: release(takeCloud) },
-            { text: "Use this phone's data", style: 'destructive', onPress: release(() => pushNow(uid)) },
+            { text: `Use ${where} data`, onPress: release(takeCloud) },
+            { text: "Use this phone's data", style: 'destructive', onPress: release(() => pushNow(c)) },
           ],
           { cancelable: false }
         );
         return;
       }
       if (cloudNewer) return takeCloud();
-      if (localDirty) return await pushNow(uid);
+      if (localDirty) return await pushNow(c);
       setSync({ status: 'synced', at: meta.syncedAt });
     } catch (e) {
       setSync({ status: 'error', error: String(e.message || e) });
@@ -531,52 +537,85 @@ export default function App() {
     }
   };
 
+  // Reconnect to whatever was set up last time
   useEffect(() => {
-    if (!supabase) return;
-    supabase.auth.getSession().then(({ data: d }) => setSession(d.session || null));
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, next) => setSession(next || null));
-    return () => sub.subscription.unsubscribe();
-  }, []);
-  const userId = session?.user?.id;
+    if (!loaded) return;
+    const m = syncMeta.current;
+    if (m.provider === 'icloud' && ICLOUD_OK) setCloud({ provider: 'icloud', id: 'icloud' });
+    if (m.provider === 'google' && GOOGLE_OK) {
+      GoogleSignin.signInSilently()
+        .then((r) => { if (r.type === 'success') setCloud({ provider: 'google', id: 'google:' + r.data.user.id, email: r.data.user.email }); })
+        .catch(() => setSync({ status: 'error', error: 'Signed out of Google. Sign in again to keep syncing.' }));
+    }
+  }, [loaded]);
+  const cloudId = cloud?.id;
   useEffect(() => {
-    if (!loaded || !userId) return;
-    reconcile(userId);
+    if (!loaded || !cloudId) return;
+    reconcile(cloudRef.current);
     // Pick up changes made on another device when the app comes back to the front
-    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') reconcile(userId); });
+    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') reconcile(cloudRef.current); });
     return () => sub.remove();
-  }, [loaded, userId]);
+  }, [loaded, cloudId]);
 
+  const disconnect = async () => {
+    clearTimeout(pushTimer.current);
+    if (cloudRef.current?.provider === 'google') { try { await GoogleSignin.signOut(); } catch (e) {} }
+    setMeta({ provider: null });
+    setCloud(null);
+    setSync({ status: 'idle' });
+  };
   const account = {
-    configured: !!supabase,
-    email: session?.user?.email,
-    provider: session?.user?.app_metadata?.provider,
+    icloud: ICLOUD_OK,
+    google: GOOGLE_OK,
+    provider: cloud?.provider,
+    email: cloud?.email,
     sync,
-    signIn: async (provider) => {
-      try { await signInWith(provider); } catch (e) { Alert.alert('Could not sign in', String(e.message || e)); }
+    useICloud: async () => {
+      try {
+        if (!(await cloudStore('icloud').isCloudAvailable())) {
+          return Alert.alert('iCloud is off', 'Sign in to iCloud and turn on iCloud Drive in the iPhone Settings app, then try again.');
+        }
+        if (cloudRef.current?.provider === 'google') { try { await GoogleSignin.signOut(); } catch (e) {} }
+        setMeta({ provider: 'icloud' });
+        setCloud({ provider: 'icloud', id: 'icloud' });
+      } catch (e) {
+        Alert.alert('Could not turn on iCloud sync', String(e.message || e));
+      }
     },
-    syncNow: () => userId && reconcile(userId),
-    signOut: () =>
-      Alert.alert('Sign out?', 'Your data stays on this phone. Syncing stops until you sign in again.', [
+    signInGoogle: async () => {
+      try {
+        const r = await GoogleSignin.signIn();
+        if (r.type !== 'success') return;
+        if (!(r.data.scopes || []).includes(DRIVE_SCOPE)) {
+          await GoogleSignin.signOut();
+          return Alert.alert('Drive access needed', 'Sign in again and allow Build Manager to use its own folder in your Google Drive. It cannot see your other files.');
+        }
+        setMeta({ provider: 'google' });
+        setCloud({ provider: 'google', id: 'google:' + r.data.user.id, email: r.data.user.email });
+      } catch (e) {
+        Alert.alert('Could not sign in with Google', String(e.message || e));
+      }
+    },
+    syncNow: () => reconcile(cloudRef.current),
+    stop: () =>
+      Alert.alert('Stop syncing?', 'Your data stays on this phone and the cloud copy is kept. You can turn sync back on any time.', [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Sign out', onPress: async () => { clearTimeout(pushTimer.current); await supabase.auth.signOut(); setSync({ status: 'idle' }); } },
+        { text: 'Stop syncing', onPress: disconnect },
       ]),
-    deleteAccount: () =>
-      Alert.alert('Delete your account?', 'This permanently deletes your account and the copy of your data stored with it. Data on this phone stays. This cannot be undone.', [
+    deleteCloudCopy: () =>
+      Alert.alert('Delete the cloud copy?', 'This permanently deletes the copy of your data in your iCloud or Google Drive and stops syncing. Data on this phone stays. This cannot be undone.', [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Delete account',
+          text: 'Delete cloud copy',
           style: 'destructive',
           onPress: async () => {
             try {
-              clearTimeout(pushTimer.current);
-              const { error } = await supabase.rpc('delete_my_account');
-              if (error) throw error;
-              await supabase.auth.signOut();
+              await cloudDelete(cloudRef.current.provider);
+              await disconnect();
               setMeta({ userId: null, syncedAt: 0 });
-              setSync({ status: 'idle' });
-              Alert.alert('Account deleted', 'Your account and its cloud data are gone. Everything on this phone is still here.');
+              Alert.alert('Cloud copy deleted', 'Everything on this phone is still here.');
             } catch (e) {
-              Alert.alert('Could not delete account', String(e.message || e));
+              Alert.alert('Could not delete the cloud copy', String(e.message || e));
             }
           },
         },
@@ -2938,27 +2977,31 @@ function Editor({ edit, onClose, onSave, onDelete, styles: s }) {
 }
 
 function AccountSection({ account: a, styles: s }) {
-  if (!a.configured) {
+  if (!a.icloud && !a.google) {
     return (
-      <Section title="Account" styles={s}>
+      <Section title="Sync" styles={s}>
         <Group styles={s}>
-          <Row title="Accounts are not set up yet" detail="Add your Supabase project to app.json to turn on sign-in. Steps are in docs/accounts-setup.md." styles={s} />
+          <Row title="Sync is not available here" detail="It works in the iPhone app build. Google Drive also needs a one-time setup, described in docs/sync-setup.md." styles={s} />
         </Group>
       </Section>
     );
   }
-  if (!a.email) {
+  if (!a.provider) {
     return (
-      <Section title="Account" styles={s}>
+      <Section title="Sync" styles={s}>
         <Text style={[s.fieldH, { marginTop: 0, marginBottom: 12 }]}>
-          Optional. Sign in to sync between devices and keep a copy of your data in your account. Photos stay on this phone.
+          Optional. Keep your data in your own iCloud or Google Drive and sync it between devices. It is not stored anywhere else. Photos stay on this phone.
         </Text>
-        <TouchableOpacity style={[s.btn, s.authBtn, s.authApple]} activeOpacity={0.8} onPress={() => a.signIn('apple')} accessibilityLabel="Continue with Apple">
-          <Text style={[s.btnT, { color: '#fff' }]}>Continue with Apple</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={[s.btn, s.authBtn, s.authGoogle]} activeOpacity={0.8} onPress={() => a.signIn('google')} accessibilityLabel="Continue with Google">
-          <Text style={[s.btnT, { color: '#1F1F1F' }]}>Continue with Google</Text>
-        </TouchableOpacity>
+        {a.icloud && (
+          <TouchableOpacity style={[s.btn, s.authBtn, s.authApple]} activeOpacity={0.8} onPress={a.useICloud} accessibilityLabel="Sync with iCloud">
+            <Text style={[s.btnT, { color: '#fff' }]}>Sync with iCloud</Text>
+          </TouchableOpacity>
+        )}
+        {a.google && (
+          <TouchableOpacity style={[s.btn, s.authBtn, s.authGoogle]} activeOpacity={0.8} onPress={a.signInGoogle} accessibilityLabel="Continue with Google">
+            <Text style={[s.btnT, { color: '#1F1F1F' }]}>Continue with Google</Text>
+          </TouchableOpacity>
+        )}
       </Section>
     );
   }
@@ -2968,15 +3011,14 @@ function AccountSection({ account: a, styles: s }) {
     : st.status === 'waiting' ? 'Waiting for you to pick which data to keep'
     : st.status === 'error' ? 'Sync failed: ' + st.error
     : st.at ? `Synced ${daysSince(st.at) === 0 ? 'today at ' + new Date(st.at).toLocaleTimeString('default', { hour: 'numeric', minute: '2-digit' }) : fmtDate(st.at)}`
-    : 'Signed in';
-  const via = a.provider ? `Signed in with ${a.provider === 'google' ? 'Google' : a.provider === 'apple' ? 'Apple' : a.provider}` : null;
+    : 'Connected';
   return (
-    <Section title="Account" styles={s}>
+    <Section title="Sync" styles={s}>
       <Group styles={s}>
-        <Row title={a.email} detail={via} styles={s} />
+        <Row title={a.provider === 'icloud' ? 'iCloud' : a.email || 'Google Drive'} detail={a.provider === 'icloud' ? 'Saved in your iCloud' : 'Saved in your Google Drive'} styles={s} />
         <Row title="Sync now" detail={status} tone="link" onPress={a.syncNow} styles={s} />
-        <Row title="Sign out" tone="link" onPress={a.signOut} styles={s} />
-        <Row title="Delete account" tone="danger" onPress={a.deleteAccount} styles={s} />
+        <Row title="Stop syncing" tone="link" onPress={a.stop} styles={s} />
+        <Row title="Delete cloud copy" tone="danger" onPress={a.deleteCloudCopy} styles={s} />
       </Group>
     </Section>
   );
