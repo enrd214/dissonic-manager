@@ -33,13 +33,19 @@
           "backgroundColor": "#ffffff"
         }
       ],
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      [
+        "@react-native-google-signin/google-signin",
+        {
+          "iosUrlScheme": "com.googleusercontent.apps.948935272202-3q6bdt9tu83mtmakr9l0rs8pkri93d96"
+        }
+      ]
     ],
     "extra": {
       "eas": {
         "projectId": "00b19a22-587e-4af3-bcf5-0112fe8af25d"
       },
-      "googleIosClientId": ""
+      "googleIosClientId": "948935272202-3q6bdt9tu83mtmakr9l0rs8pkri93d96.apps.googleusercontent.com"
     },
     "scheme": "buildmanager"
   }
