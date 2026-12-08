@@ -33,13 +33,7 @@
           "backgroundColor": "#ffffff"
         }
       ],
-      "@react-native-community/datetimepicker",
-      [
-        "react-native-cloud-storage",
-        {
-          "iCloudContainerEnvironment": "Production"
-        }
-      ]
+      "@react-native-community/datetimepicker"
     ],
     "extra": {
       "eas": {

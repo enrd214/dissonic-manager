@@ -61,49 +61,42 @@ try { CloudLib = require('react-native-cloud-storage'); } catch (e) {}
 let GoogleSignin = null;
 try { GoogleSignin = require('@react-native-google-signin/google-signin').GoogleSignin; } catch (e) {}
 
-// ---- Sync through the user's own iCloud or Google Drive ----
-// There is no server. The app keeps one hidden file in the user's iCloud (iPhone only) or in the
-// private app folder of their Google Drive. Google turns on once googleIosClientId is set under
-// "extra" in app.json. Setup steps: docs/sync-setup.md
+// ---- Sync through the user's own Google Drive ----
+// There is no server. The app keeps one hidden file in the private app folder of the user's
+// Google Drive. Sync turns on once googleIosClientId is set under "extra" in app.json.
+// Setup steps: docs/sync-setup.md
 const CLOUD = Constants?.expoConfig?.extra || {};
 const SYNC_KEY = 'manager-sync';
 const CLOUD_FILE = '/build-manager-data.json';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
-const ICLOUD_OK = Platform.OS === 'ios' && !!CloudLib && !runningInExpoGo;
 const GOOGLE_OK = !!GoogleSignin && !!CloudLib && !!CLOUD.googleIosClientId && !runningInExpoGo;
 if (GOOGLE_OK) {
   try { GoogleSignin.configure({ iosClientId: CLOUD.googleIosClientId, scopes: [DRIVE_SCOPE] }); } catch (e) {}
 }
-const cloudStores = {};
-function cloudStore(provider) {
-  if (!cloudStores[provider]) {
+let driveStore = null;
+function cloudStore() {
+  if (!driveStore) {
     const { CloudStorage, CloudStorageProvider, CloudStorageScope } = CloudLib;
-    cloudStores[provider] =
-      provider === 'icloud'
-        ? new CloudStorage(CloudStorageProvider.ICloud, { scope: CloudStorageScope.AppData })
-        : new CloudStorage(CloudStorageProvider.GoogleDrive, {
-            scope: CloudStorageScope.AppData,
-            accessToken: async () => (await GoogleSignin.getTokens()).accessToken,
-          });
+    driveStore = new CloudStorage(CloudStorageProvider.GoogleDrive, {
+      scope: CloudStorageScope.AppData,
+      accessToken: async () => (await GoogleSignin.getTokens()).accessToken,
+    });
   }
-  return cloudStores[provider];
+  return driveStore;
 }
-async function cloudPull(provider) {
-  const store = cloudStore(provider);
-  if (provider === 'icloud') {
-    try { await store.downloadFile(CLOUD_FILE); } catch (e) {}
-  }
+async function cloudPull() {
+  const store = cloudStore();
   if (!(await store.exists(CLOUD_FILE))) return null;
   const saved = JSON.parse(await store.readFile(CLOUD_FILE));
   return { data: saved.data || {}, savedAt: saved.savedAt || 0 };
 }
-async function cloudPush(provider, d) {
+async function cloudPush(d) {
   const savedAt = Date.now();
-  await cloudStore(provider).writeFile(CLOUD_FILE, JSON.stringify({ savedAt, data: d }));
+  await cloudStore().writeFile(CLOUD_FILE, JSON.stringify({ savedAt, data: d }));
   return savedAt;
 }
-async function cloudDelete(provider) {
-  const store = cloudStore(provider);
+async function cloudDelete() {
+  const store = cloudStore();
   if (await store.exists(CLOUD_FILE)) await store.unlink(CLOUD_FILE);
 }
 const hasAnyData = (d) => (d.builds || []).length + (d.inventory || []).length + (d.expenses || []).length > 0;
@@ -420,7 +413,7 @@ export default function App() {
   const scheme = useColorScheme();
   const [edit, setEdit] = useState(null);
   const [loaded, setLoaded] = useState(false);
-  const [cloud, setCloud] = useState(null); // { provider: 'icloud' | 'google', id, email }
+  const [cloud, setCloud] = useState(null); // { provider: 'google', id, email }
   const [sync, setSync] = useState({ status: 'idle' });
   const dataRef = useRef(data);
   dataRef.current = data;
@@ -469,7 +462,7 @@ export default function App() {
   const pushNow = async (c) => {
     setSync({ status: 'syncing' });
     try {
-      const at = await cloudPush(c.provider, dataRef.current);
+      const at = await cloudPush(dataRef.current);
       setMeta({ userId: c.id, provider: c.provider, syncedAt: at });
       setSync({ status: 'synced', at });
     } catch (e) {
@@ -492,12 +485,9 @@ export default function App() {
     let hold = false;
     setSync({ status: 'syncing' });
     try {
-      if (c.provider === 'icloud' && !(await cloudStore('icloud').isCloudAvailable())) {
-        throw new Error('iCloud is not available. Check that you are signed in to iCloud and iCloud Drive is on in the iPhone Settings app.');
-      }
       const meta = syncMeta.current;
       const sameAccount = meta.userId === c.id;
-      const remote = await cloudPull(c.provider);
+      const remote = await cloudPull();
       const local = dataRef.current;
       const takeCloud = () => {
         const d = remote.data;
@@ -511,7 +501,7 @@ export default function App() {
       const localDirty = !sameAccount || (meta.localChangedAt || 0) > (meta.syncedAt || 0);
       if (cloudNewer && localDirty) {
         const r = remote.data;
-        const where = c.provider === 'icloud' ? 'iCloud' : 'Google Drive';
+        const where = 'Google Drive';
         setSync({ status: 'waiting' });
         hold = true;
         const release = (fn) => () => { reconciling.current = false; fn(); };
@@ -541,7 +531,6 @@ export default function App() {
   useEffect(() => {
     if (!loaded) return;
     const m = syncMeta.current;
-    if (m.provider === 'icloud' && ICLOUD_OK) setCloud({ provider: 'icloud', id: 'icloud' });
     if (m.provider === 'google' && GOOGLE_OK) {
       GoogleSignin.signInSilently()
         .then((r) => { if (r.type === 'success') setCloud({ provider: 'google', id: 'google:' + r.data.user.id, email: r.data.user.email }); })
@@ -559,29 +548,16 @@ export default function App() {
 
   const disconnect = async () => {
     clearTimeout(pushTimer.current);
-    if (cloudRef.current?.provider === 'google') { try { await GoogleSignin.signOut(); } catch (e) {} }
+    try { await GoogleSignin.signOut(); } catch (e) {}
     setMeta({ provider: null });
     setCloud(null);
     setSync({ status: 'idle' });
   };
   const account = {
-    icloud: ICLOUD_OK,
     google: GOOGLE_OK,
     provider: cloud?.provider,
     email: cloud?.email,
     sync,
-    useICloud: async () => {
-      try {
-        if (!(await cloudStore('icloud').isCloudAvailable())) {
-          return Alert.alert('iCloud is off', 'Sign in to iCloud and turn on iCloud Drive in the iPhone Settings app, then try again.');
-        }
-        if (cloudRef.current?.provider === 'google') { try { await GoogleSignin.signOut(); } catch (e) {} }
-        setMeta({ provider: 'icloud' });
-        setCloud({ provider: 'icloud', id: 'icloud' });
-      } catch (e) {
-        Alert.alert('Could not turn on iCloud sync', String(e.message || e));
-      }
-    },
     signInGoogle: async () => {
       try {
         const r = await GoogleSignin.signIn();
@@ -603,14 +579,14 @@ export default function App() {
         { text: 'Stop syncing', onPress: disconnect },
       ]),
     deleteCloudCopy: () =>
-      Alert.alert('Delete the cloud copy?', 'This permanently deletes the copy of your data in your iCloud or Google Drive and stops syncing. Data on this phone stays. This cannot be undone.', [
+      Alert.alert('Delete the cloud copy?', 'This permanently deletes the copy of your data in your Google Drive and stops syncing. Data on this phone stays. This cannot be undone.', [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Delete cloud copy',
           style: 'destructive',
           onPress: async () => {
             try {
-              await cloudDelete(cloudRef.current.provider);
+              await cloudDelete();
               await disconnect();
               setMeta({ userId: null, syncedAt: 0 });
               Alert.alert('Cloud copy deleted', 'Everything on this phone is still here.');
@@ -2977,11 +2953,11 @@ function Editor({ edit, onClose, onSave, onDelete, styles: s }) {
 }
 
 function AccountSection({ account: a, styles: s }) {
-  if (!a.icloud && !a.google) {
+  if (!a.google) {
     return (
       <Section title="Sync" styles={s}>
         <Group styles={s}>
-          <Row title="Sync is not available here" detail="It works in the iPhone app build. Google Drive also needs a one-time setup, described in docs/sync-setup.md." styles={s} />
+          <Row title="Sync is not available here" detail="It works in the phone app build once Google sign-in is set up, as described in docs/sync-setup.md." styles={s} />
         </Group>
       </Section>
     );
@@ -2990,18 +2966,11 @@ function AccountSection({ account: a, styles: s }) {
     return (
       <Section title="Sync" styles={s}>
         <Text style={[s.fieldH, { marginTop: 0, marginBottom: 12 }]}>
-          Optional. Keep your data in your own iCloud or Google Drive and sync it between devices. It is not stored anywhere else. Photos stay on this phone.
+          Optional. Keep your data in your own Google Drive and sync it between devices. It is not stored anywhere else. Photos stay on this phone.
         </Text>
-        {a.icloud && (
-          <TouchableOpacity style={[s.btn, s.authBtn, s.authApple]} activeOpacity={0.8} onPress={a.useICloud} accessibilityLabel="Sync with iCloud">
-            <Text style={[s.btnT, { color: '#fff' }]}>Sync with iCloud</Text>
-          </TouchableOpacity>
-        )}
-        {a.google && (
-          <TouchableOpacity style={[s.btn, s.authBtn, s.authGoogle]} activeOpacity={0.8} onPress={a.signInGoogle} accessibilityLabel="Continue with Google">
-            <Text style={[s.btnT, { color: '#1F1F1F' }]}>Continue with Google</Text>
-          </TouchableOpacity>
-        )}
+        <TouchableOpacity style={[s.btn, s.authBtn, s.authGoogle]} activeOpacity={0.8} onPress={a.signInGoogle} accessibilityLabel="Continue with Google">
+          <Text style={[s.btnT, { color: '#1F1F1F' }]}>Continue with Google</Text>
+        </TouchableOpacity>
       </Section>
     );
   }
@@ -3015,7 +2984,7 @@ function AccountSection({ account: a, styles: s }) {
   return (
     <Section title="Sync" styles={s}>
       <Group styles={s}>
-        <Row title={a.provider === 'icloud' ? 'iCloud' : a.email || 'Google Drive'} detail={a.provider === 'icloud' ? 'Saved in your iCloud' : 'Saved in your Google Drive'} styles={s} />
+        <Row title={a.email || 'Google Drive'} detail="Saved in your Google Drive" styles={s} />
         <Row title="Sync now" detail={status} tone="link" onPress={a.syncNow} styles={s} />
         <Row title="Stop syncing" tone="link" onPress={a.stop} styles={s} />
         <Row title="Delete cloud copy" tone="danger" onPress={a.deleteCloudCopy} styles={s} />
@@ -3328,7 +3297,6 @@ const makeStyles = (c) => {
     btnT: { color: c.btnT, fontWeight: '600', fontSize: 16 },
     btn2: { backgroundColor: c.card },
     authBtn: { marginBottom: 10, minHeight: 50, justifyContent: 'center' },
-    authApple: { backgroundColor: '#000000', borderWidth: 1, borderColor: c.bg === '#0D1013' ? '#3A4048' : '#000000' },
     authGoogle: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#DADCE0' },
     btn2T: { color: c.text },
     chip: { paddingVertical: 8, paddingHorizontal: 14, borderRadius: 999, backgroundColor: c.card },
