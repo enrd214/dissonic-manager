@@ -29,7 +29,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
 import Svg, { Path } from 'react-native-svg';
 import * as Clipboard from 'expo-clipboard';
-import { linkBuildParts, returnToStock, stockOptionsFor, slotFor } from './lib/inventory';
+import { linkBuildParts, returnToStock, stockOptionsFor, slotFor, nameSuggestions } from './lib/inventory';
 
 // Optional packages: if one isn't installed in Snack yet, the app still opens and that feature tells you what to add.
 let SecureStore = null;
@@ -852,6 +852,7 @@ export default function App() {
       )}
       {edit && edit.kind === 'inventory' && (
         <Editor
+          key={edit.next || 'part'}
           edit={edit}
           styles={s}
           onClose={() => setEdit(null)}
@@ -859,6 +860,12 @@ export default function App() {
           onDelete={(id) => remove('inventory', id)}
           builds={data.builds}
           onPutInBuild={putInBuild}
+          suggestFrom={{ inventory: data.inventory || [], builds: data.builds }}
+          onSaveAndNext={(rec) => {
+            upsertInventoryItem(rec);
+            // Start the next part with the same category and status
+            setEdit({ kind: 'inventory', rec: { status: rec.status || 'In Stock', quantity: '1', category: rec.category || '' }, next: Date.now() });
+          }}
         />
       )}
     </SafeAreaView>
@@ -2898,8 +2905,15 @@ const FIELDS = {
   ],
 };
 
-function Editor({ edit, onClose, onSave, onDelete, builds = [], onPutInBuild, styles: s }) {
+function Editor({ edit, onClose, onSave, onDelete, builds = [], onPutInBuild, suggestFrom, onSaveAndNext, styles: s }) {
   const [rec, setRec] = useState(edit.rec);
+  const [nameFocus, setNameFocus] = useState(false);
+  const suggestions = nameFocus && suggestFrom ? nameSuggestions(rec.name, suggestFrom.inventory, suggestFrom.builds) : [];
+  const useSuggestion = (x) => {
+    tick();
+    setNameFocus(false);
+    setRec({ ...rec, name: x.name, category: x.category || rec.category, buy_price: x.price || rec.buy_price });
+  };
   const [picking, setPicking] = useState(false);
   const inStock = !!rec.id && (edit.rec.status || 'In Stock') === 'In Stock';
   const openBuilds = builds.filter((b) => statusOf(b) !== 'Sold');
@@ -2918,7 +2932,29 @@ function Editor({ edit, onClose, onSave, onDelete, builds = [], onPutInBuild, st
         <SheetHeader title={rec.id ? 'Edit part' : 'New part'} onCancel={onClose} onDone={() => onSave(rec)} styles={s} />
         <FormScroll contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
           <Field label="Name" styles={s}>
-            <TextInput style={s.input} placeholder="RTX 3070 Founders Edition" placeholderTextColor={P.faint} value={val('name')} onChangeText={set('name')} />
+            <TextInput
+              style={s.input}
+              placeholder="RTX 3070 Founders Edition"
+              placeholderTextColor={P.faint}
+              value={val('name')}
+              onChangeText={set('name')}
+              autoFocus={!!edit.next}
+              onFocus={() => setNameFocus(true)}
+              onBlur={() => setTimeout(() => setNameFocus(false), 200)}
+            />
+            {suggestions.length > 0 && (
+              <Group styles={s} style={{ marginTop: 8 }}>
+                {suggestions.map((x) => (
+                  <Row
+                    key={x.name}
+                    title={x.name}
+                    detail={[x.category, n(x.price) ? `${money(n(x.price))} last paid` : null].filter(Boolean).join(' · ')}
+                    onPress={() => useSuggestion(x)}
+                    styles={s}
+                  />
+                ))}
+              </Group>
+            )}
           </Field>
           <Field label="Category" styles={s}>
             <TextInput style={s.input} placeholder="GPU, CPU, Laptop..." placeholderTextColor={P.faint} value={val('category')} onChangeText={set('category')} />
@@ -2950,6 +2986,9 @@ function Editor({ edit, onClose, onSave, onDelete, builds = [], onPutInBuild, st
           <Field label="Notes" styles={s}>
             <TextInput style={[s.input, s.multi]} multiline value={val('notes')} onChangeText={set('notes')} />
           </Field>
+          {!rec.id && onSaveAndNext && (
+            <Button label="Save & add another" kind="secondary" onPress={() => onSaveAndNext(rec)} styles={s} style={{ marginTop: 12 }} />
+          )}
           {rec.id && (
             <Group styles={s} style={{ marginTop: 12 }}>
               {inStock && <Row title="Put in build…" tone="link" onPress={() => setPicking(true)} styles={s} />}
