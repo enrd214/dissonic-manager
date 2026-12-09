@@ -29,7 +29,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
 import Svg, { Path } from 'react-native-svg';
 import * as Clipboard from 'expo-clipboard';
-import { linkBuildParts, returnToStock, stockOptionsFor, slotFor, nameSuggestions, splitUnits, partProfit, partSales, linkedPartIds, qtyOf } from './lib/inventory';
+import { linkBuildParts, returnToStock, stockOptionsFor, slotFor, nameSuggestions, partProfit, partSales, linkedPartIds, qtyOf, addedAt, stampStatus, sellUnits } from './lib/inventory';
 
 // Optional packages: if one isn't installed in Snack yet, the app still opens and that feature tells you what to add.
 let SecureStore = null;
@@ -274,8 +274,8 @@ function sortBuilds(rows, key) {
 
 function sortInventory(rows, key) {
   const by = {
-    newest: (a, b) => (b.id || 0) - (a.id || 0),
-    oldest: (a, b) => (a.id || 0) - (b.id || 0),
+    newest: (a, b) => (addedAt(b) || 0) - (addedAt(a) || 0),
+    oldest: (a, b) => (addedAt(a) || 0) - (addedAt(b) || 0),
     name: (a, b) => (a.name || '').localeCompare(b.name || ''),
     costHigh: (a, b) => n(b.buy_price) - n(a.buy_price),
     costLow: (a, b) => n(a.buy_price) - n(b.buy_price),
@@ -287,7 +287,7 @@ function sortInventory(rows, key) {
 // ---- Days in stock ----
 const daysSince = (t) => Math.max(0, Math.floor((Date.now() - t) / DAY));
 const buildAge = (b) => { const st = statusOf(b); return st === 'In progress' ? daysSince(b.id) : st === 'Listed' ? daysSince(b.listedAt || b.id) : null; };
-const itemAge = (p) => (['In Stock', 'Listed'].includes(p.status || 'In Stock') ? daysSince(p.id) : null);
+const itemAge = (p) => (['In Stock', 'Listed'].includes(p.status || 'In Stock') ? daysSince(addedAt(p)) : null);
 const ageText = (age, limit) => (age == null ? '' : ` · ${age}d${limit > 0 && age >= limit ? ' ⚠︎' : ''}`);
 const expenseTotal = (list, from, to) => list.reduce((a, e) => a + n(e.amount) * charges(e, from, to).length, 0);
 
@@ -601,7 +601,7 @@ export default function App() {
 
   // Sell some or all units of a part on its own; selling part of the quantity splits the record
   const sellPart = (part, sale) => {
-    const r = splitUnits(data.inventory || [], part.id, sale.qty, { status: 'Sold', sell_price: sale.price, soldAt: sale.at, sale }, Date.now());
+    const r = sellUnits(data.inventory || [], part, sale, Date.now());
     save({ ...data, inventory: r.inventory });
     setEdit(null);
   };
@@ -612,8 +612,10 @@ export default function App() {
     if (!build) return;
     const slot = slotFor(part.category, CATS);
     const old = build.parts?.[slot];
+    // Keep any unsaved edits from the part form
+    const inv = (data.inventory || []).map((p) => (p.id === part.id ? { ...p, ...part } : p));
     const place = () =>
-      saveBuild({ ...build, parts: { ...build.parts, [slot]: { name: part.name, price: part.buy_price, partId: part.id } } });
+      saveBuild({ ...build, parts: { ...build.parts, [slot]: { name: part.name, price: part.buy_price, partId: part.id } } }, inv);
     if (!old?.name) return place();
     Alert.alert('Replace part?', `${build.name || 'This build'}'s ${slot} slot has "${old.name}". Replace it with "${part.name}"?`, [
       { text: 'Cancel', style: 'cancel' },
@@ -623,6 +625,7 @@ export default function App() {
 
   const upsertInventoryItem = (rec) => {
     const list = data.inventory || [];
+    rec = stampStatus(list.find((r) => r.id === rec.id), rec, Date.now());
     const next = rec.id
       ? list.map((r) => (r.id === rec.id ? rec : r))
       : [...list, { ...rec, id: Date.now() }];
@@ -641,12 +644,12 @@ export default function App() {
     setTimeout(() => setEdit({ kind: 'builds', rec: copy }), 450);
   };
 
-  const saveBuild = (newBuild) => {
+  const saveBuild = (newBuild, baseInventory) => {
     const oldBuild = data.builds.find((b) => b.id === newBuild.id);
     const targetStatus = statusOf(newBuild) === 'Sold' ? 'Sold' : 'In Build';
     // Linking a part with several units takes one unit; unlinked units go back to stock
     let seq = Date.now();
-    const linked = linkBuildParts(data.inventory || [], oldBuild?.parts, newBuild.parts, targetStatus, () => ++seq);
+    const linked = linkBuildParts(baseInventory || data.inventory || [], oldBuild?.parts, newBuild.parts, targetStatus, () => ++seq);
     const updatedInventory = linked.inventory;
     newBuild = { ...newBuild, parts: linked.parts };
 
@@ -2476,10 +2479,10 @@ function buildCsv(data, range) {
 
   rows.push(csvRow(['INVENTORY AND BASIS (NOT AUTOMATICALLY EXPENSED)']));
   rows.push(csvRow(['Added date', 'Item', 'Category', 'Status', 'Quantity', 'Unit cost', 'Extended cost', 'Treatment note']));
-  (data.inventory || []).filter((p) => p.id >= from && p.id <= to).sort((a, b) => a.id - b.id).forEach((p) => {
+  (data.inventory || []).filter((p) => addedAt(p) >= from && addedAt(p) <= to).sort((a, b) => addedAt(a) - addedAt(b)).forEach((p) => {
     const qty = n(p.quantity) || 1;
     const unit = n(p.buy_price);
-    rows.push(csvRow([iso(p.id), p.name, p.category || 'Etc.', p.status || 'In Stock', qty, unit.toFixed(2), (qty * unit).toFixed(2), 'Inventory basis; generally flows to COGS when sold, subject to accounting method']));
+    rows.push(csvRow([iso(addedAt(p)), p.name, p.category || 'Etc.', p.status || 'In Stock', qty, unit.toFixed(2), (qty * unit).toFixed(2), 'Inventory basis; generally flows to COGS when sold, subject to accounting method']));
   });
   rows.push('');
   rows.push(csvRow(['DATA REVIEW FLAGS']));
@@ -3051,7 +3054,7 @@ function Editor({ edit, onClose, onSave, onDelete, builds = [], onPutInBuild, on
             <Field label="Paid each" styles={s} style={{ flex: 1 }}>
               <TextInput style={[s.input, s.num]} placeholder="$0.00" placeholderTextColor={P.faint} keyboardType="decimal-pad" value={val('buy_price')} onChangeText={set('buy_price')} />
             </Field>
-            <Field label="Sold or listed at" styles={s} style={{ flex: 1.2 }}>
+            <Field label="Sold/listed each" styles={s} style={{ flex: 1.2 }}>
               <TextInput style={[s.input, s.num]} placeholder="$0.00" placeholderTextColor={P.faint} keyboardType="decimal-pad" value={val('sell_price')} onChangeText={set('sell_price')} />
             </Field>
           </View>
@@ -3074,8 +3077,8 @@ function Editor({ edit, onClose, onSave, onDelete, builds = [], onPutInBuild, on
         </FormScroll>
       </SafeAreaView>
       {selling && (
-        <SellPart part={edit.rec} fees={fees} defaultPlatform={defaultPlatform} styles={s} onClose={() => setSelling(false)}
-          onSell={(sale) => { setSelling(false); onSell(edit.rec, sale); }} />
+        <SellPart part={rec} fees={fees} defaultPlatform={defaultPlatform} styles={s} onClose={() => setSelling(false)}
+          onSell={(sale) => { setSelling(false); onSell(rec, sale); }} />
       )}
       {picking && (
         <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setPicking(false)}>
