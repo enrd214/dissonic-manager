@@ -29,6 +29,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
 import Svg, { Path } from 'react-native-svg';
 import * as Clipboard from 'expo-clipboard';
+import { linkBuildParts, returnToStock } from './lib/inventory';
 
 // Optional packages: if one isn't installed in Snack yet, the app still opens and that feature tells you what to add.
 let SecureStore = null;
@@ -619,27 +620,13 @@ export default function App() {
   };
 
   const saveBuild = (newBuild) => {
-    const assignedPartIds = Object.values(newBuild.parts || {})
-      .map((p) => p?.partId)
-      .filter(Boolean);
-
     const oldBuild = data.builds.find((b) => b.id === newBuild.id);
-    const oldPartIds = oldBuild
-      ? Object.values(oldBuild.parts || {})
-          .map((p) => p?.partId)
-          .filter(Boolean)
-      : [];
-
-    const unassignedIds = oldPartIds.filter(
-      (id) => !assignedPartIds.includes(id)
-    );
     const targetStatus = statusOf(newBuild) === 'Sold' ? 'Sold' : 'In Build';
-
-    const updatedInventory = (data.inventory || []).map((p) => {
-      if (assignedPartIds.includes(p.id)) return { ...p, status: targetStatus };
-      if (unassignedIds.includes(p.id)) return { ...p, status: 'In Stock' };
-      return p;
-    });
+    // Linking a part with several units takes one unit; unlinked units go back to stock
+    let seq = Date.now();
+    const linked = linkBuildParts(data.inventory || [], oldBuild?.parts, newBuild.parts, targetStatus, () => ++seq);
+    const updatedInventory = linked.inventory;
+    newBuild = { ...newBuild, parts: linked.parts };
 
     const isSold = statusOf(newBuild) === 'Sold';
     const buildWithSku = {
@@ -672,9 +659,7 @@ export default function App() {
           .filter(Boolean)
       : [];
 
-    const updatedInventory = (data.inventory || []).map((p) =>
-      assignedIds.includes(p.id) ? { ...p, status: 'In Stock' } : p
-    );
+    const updatedInventory = assignedIds.reduce((inv, pid) => returnToStock(inv, pid), data.inventory || []);
 
     save({
       ...data,
@@ -2928,7 +2913,7 @@ function Editor({ edit, onClose, onSave, onDelete, styles: s }) {
             <Field label="Quantity" styles={s} style={{ flex: 0.7 }}>
               <TextInput style={[s.input, s.num]} keyboardType="number-pad" value={val('quantity')} onChangeText={set('quantity')} />
             </Field>
-            <Field label="Paid" styles={s} style={{ flex: 1 }}>
+            <Field label="Paid each" styles={s} style={{ flex: 1 }}>
               <TextInput style={[s.input, s.num]} placeholder="$0.00" placeholderTextColor={P.faint} keyboardType="decimal-pad" value={val('buy_price')} onChangeText={set('buy_price')} />
             </Field>
             <Field label="Sold or listed at" styles={s} style={{ flex: 1.2 }}>
