@@ -29,7 +29,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
 import Svg, { Path } from 'react-native-svg';
 import * as Clipboard from 'expo-clipboard';
-import { linkBuildParts, returnToStock } from './lib/inventory';
+import { linkBuildParts, returnToStock, stockOptionsFor, slotFor } from './lib/inventory';
 
 // Optional packages: if one isn't installed in Snack yet, the app still opens and that feature tells you what to add.
 let SecureStore = null;
@@ -599,6 +599,21 @@ export default function App() {
       ]),
   };
 
+  // Put a stock part into a build's slot for its category, asking before replacing a filled slot
+  const putInBuild = (part, buildId) => {
+    const build = data.builds.find((b) => b.id === buildId);
+    if (!build) return;
+    const slot = slotFor(part.category, CATS);
+    const old = build.parts?.[slot];
+    const place = () =>
+      saveBuild({ ...build, parts: { ...build.parts, [slot]: { name: part.name, price: part.buy_price, partId: part.id } } });
+    if (!old?.name) return place();
+    Alert.alert('Replace part?', `${build.name || 'This build'}'s ${slot} slot has "${old.name}". Replace it with "${part.name}"?`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Replace', style: 'destructive', onPress: place },
+    ]);
+  };
+
   const upsertInventoryItem = (rec) => {
     const list = data.inventory || [];
     const next = rec.id
@@ -842,6 +857,8 @@ export default function App() {
           onClose={() => setEdit(null)}
           onSave={upsertInventoryItem}
           onDelete={(id) => remove('inventory', id)}
+          builds={data.builds}
+          onPutInBuild={putInBuild}
         />
       )}
     </SafeAreaView>
@@ -1738,10 +1755,13 @@ function BuildEditor({
               <Group styles={s}>
                 {CATS.map((c) => {
                   const currentPartId = b.parts?.[c]?.partId;
-                  const availableInStock = inventoryParts.filter((p) => p.status === 'In Stock' || p.id === currentPartId);
+                  // Parts of this slot's category first, then the rest labeled with their category
+                  const { matching, other } = stockOptionsFor(inventoryParts, c, currentPartId);
+                  const availableInStock = [...matching, ...other];
                   const stockOptions = [
                     { key: 'none', label: 'None, type it in' },
-                    ...availableInStock.map((p) => ({ key: String(p.id), label: `${p.name} ($${p.buy_price || 0})`, raw: p })),
+                    ...matching.map((p) => ({ key: String(p.id), label: `${p.name} ($${p.buy_price || 0})`, raw: p })),
+                    ...other.map((p) => ({ key: String(p.id), label: `${p.category || 'Other'} · ${p.name} ($${p.buy_price || 0})`, raw: p })),
                   ];
                   return (
                     <View key={c} style={s.partBlock}>
@@ -2878,8 +2898,12 @@ const FIELDS = {
   ],
 };
 
-function Editor({ edit, onClose, onSave, onDelete, styles: s }) {
+function Editor({ edit, onClose, onSave, onDelete, builds = [], onPutInBuild, styles: s }) {
   const [rec, setRec] = useState(edit.rec);
+  const [picking, setPicking] = useState(false);
+  const inStock = !!rec.id && (edit.rec.status || 'In Stock') === 'In Stock';
+  const openBuilds = builds.filter((b) => statusOf(b) !== 'Sold');
+  const slot = slotFor(rec.category, CATS);
   const set = (k) => (t) => setRec({ ...rec, [k]: t });
   const val = (k) => (rec[k] == null ? '' : String(rec[k]));
   const askDelete = () =>
@@ -2928,11 +2952,43 @@ function Editor({ edit, onClose, onSave, onDelete, styles: s }) {
           </Field>
           {rec.id && (
             <Group styles={s} style={{ marginTop: 12 }}>
+              {inStock && <Row title="Put in build…" tone="link" onPress={() => setPicking(true)} styles={s} />}
               <Row title="Delete part" tone="danger" onPress={askDelete} styles={s} />
             </Group>
           )}
         </FormScroll>
       </SafeAreaView>
+      {picking && (
+        <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setPicking(false)}>
+          <SafeAreaView style={s.root}>
+            <SheetHeader title="Put in build" onCancel={() => setPicking(false)} styles={s} />
+            <ScrollView contentContainerStyle={s.sheetBody}>
+              {openBuilds.length === 0 ? (
+                <Text style={s.emptyLine}>No unsold builds. Start one from the Builds tab.</Text>
+              ) : (
+                <>
+                  <Text style={[s.fieldH, { marginTop: 0, marginBottom: 12 }]}>Goes in the {slot} slot.</Text>
+                  <Group styles={s}>
+                    {openBuilds.map((b) => {
+                      const filled = b.parts?.[slot]?.name;
+                      return (
+                        <Row
+                          key={b.id}
+                          title={b.name || 'Untitled build'}
+                          detail={`${statusOf(b)} · ${filled ? `${slot}: ${filled}` : `${slot} slot empty`}`}
+                          chevron
+                          onPress={() => { setPicking(false); onPutInBuild(rec, b.id); }}
+                          styles={s}
+                        />
+                      );
+                    })}
+                  </Group>
+                </>
+              )}
+            </ScrollView>
+          </SafeAreaView>
+        </Modal>
+      )}
     </Modal>
   );
 }
