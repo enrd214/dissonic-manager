@@ -29,7 +29,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
 import Svg, { Path } from 'react-native-svg';
 import * as Clipboard from 'expo-clipboard';
-import { linkBuildParts, returnToStock, stockOptionsFor, slotFor, nameSuggestions } from './lib/inventory';
+import { linkBuildParts, returnToStock, stockOptionsFor, slotFor, nameSuggestions, splitUnits, partProfit, partSales, linkedPartIds, qtyOf } from './lib/inventory';
 
 // Optional packages: if one isn't installed in Snack yet, the app still opens and that feature tells you what to add.
 let SecureStore = null;
@@ -599,6 +599,13 @@ export default function App() {
       ]),
   };
 
+  // Sell some or all units of a part on its own; selling part of the quantity splits the record
+  const sellPart = (part, sale) => {
+    const r = splitUnits(data.inventory || [], part.id, sale.qty, { status: 'Sold', sell_price: sale.price, soldAt: sale.at, sale }, Date.now());
+    save({ ...data, inventory: r.inventory });
+    setEdit(null);
+  };
+
   // Put a stock part into a build's slot for its category, asking before replacing a filled slot
   const putInBuild = (part, buildId) => {
     const build = data.builds.find((b) => b.id === buildId);
@@ -799,7 +806,7 @@ export default function App() {
           right={(r) => (r.sell_price ? { text: money(n(r.sell_price)) } : null)}
         />
       )}
-      {tab === 'money' && <Financials builds={data.builds} expenses={data.expenses || []} styles={s} onProfit={() => { tick(); setShowProfit(true); }} onExpense={(e) => { tick(); setExpEdit(e || {}); }} />}
+      {tab === 'money' && <Financials builds={data.builds} parts={data.inventory || []} expenses={data.expenses || []} styles={s} onProfit={() => { tick(); setShowProfit(true); }} onExpense={(e) => { tick(); setExpEdit(e || {}); }} />}
 
       {(tab === 'builds' || tab === 'inventory') && (
         <TouchableOpacity style={s.fab} activeOpacity={0.8} accessibilityLabel={tab === 'builds' ? 'New build' : 'Add part'} onPress={() => { tick(); openNew(tab); }}>
@@ -822,7 +829,7 @@ export default function App() {
       </View>
 
       {expEdit && <ExpenseEditor rec={expEdit} builds={data.builds} dark={dark} styles={s} onSave={saveExpense} onDelete={deleteExpense} onClose={() => setExpEdit(null)} />}
-      {showProfit && <ProfitBreakdown builds={data.builds} expenses={data.expenses || []} styles={s} onClose={() => setShowProfit(false)} />}
+      {showProfit && <ProfitBreakdown builds={data.builds} parts={data.inventory || []} expenses={data.expenses || []} styles={s} onClose={() => setShowProfit(false)} />}
       {showOffer && <MaxOffer prefs={prefs} fee={fees[defaultPlatform]} styles={s} onClose={() => setShowOffer(false)} />}
       {showSettings && (
         <SettingsScreen
@@ -860,6 +867,9 @@ export default function App() {
           onDelete={(id) => remove('inventory', id)}
           builds={data.builds}
           onPutInBuild={putInBuild}
+          onSell={sellPart}
+          fees={fees}
+          defaultPlatform={defaultPlatform}
           suggestFrom={{ inventory: data.inventory || [], builds: data.builds }}
           onSaveAndNext={(rec) => {
             upsertInventoryItem(rec);
@@ -1839,7 +1849,7 @@ const Line = ({ l, v, bold, color, styles: s }) => (
 
 
 // ---------- Profit breakdown (tap the profit card) ----------
-function ProfitBreakdown({ builds, expenses = [], styles: s, onClose }) {
+function ProfitBreakdown({ builds, parts = [], expenses = [], styles: s, onClose }) {
   const now = new Date();
   const [mode, setMode] = useState('month');
   const [y, setY] = useState(now.getFullYear());
@@ -1847,8 +1857,11 @@ function ProfitBreakdown({ builds, expenses = [], styles: s, onClose }) {
   const all = builds
     .filter((b) => statusOf(b) === 'Sold')
     .map((b) => ({ b, r: buildProfit(b), t: new Date(b.soldAt || b.id) }));
-  const inP = all.filter(({ t }) => t.getFullYear() === y && (mode === 'year' || t.getMonth() === m));
-  const sum = (k) => inP.reduce((a, x) => a + x.r[k], 0);
+  const inPeriod = ({ t }) => t.getFullYear() === y && (mode === 'year' || t.getMonth() === m);
+  const inP = all.filter(inPeriod);
+  // Parts sold on their own
+  const pIn = partSales(parts, linkedPartIds(builds)).map((x) => ({ ...x, t: new Date(x.t) })).filter(inPeriod);
+  const sum = (k) => [...inP, ...pIn].reduce((a, x) => a + x.r[k], 0);
   const from = mode === 'year' ? +new Date(y, 0, 1) : +new Date(y, m, 1);
   const to = mode === 'year' ? +new Date(y, 11, 31, 23, 59, 59) : +new Date(y, m + 1, 0, 23, 59, 59);
   const rev = sum('sp'), cost = sum('cost'), fees = sum('fee'), ship = sum('ship'), loss = sum('loss');
@@ -1861,7 +1874,7 @@ function ProfitBreakdown({ builds, expenses = [], styles: s, onClose }) {
 
   const nb = mode === 'year' ? 12 : new Date(y, m + 1, 0).getDate();
   const bars = Array(nb).fill(0);
-  inP.forEach(({ r, t }) => { bars[mode === 'year' ? t.getMonth() : t.getDate() - 1] += r.profit; });
+  [...inP, ...pIn].forEach(({ r, t }) => { bars[mode === 'year' ? t.getMonth() : t.getDate() - 1] += r.profit; });
   expenses.forEach((e) => charges(e, from, to).forEach((t) => { const d = new Date(t); bars[mode === 'year' ? d.getMonth() : d.getDate() - 1] -= n(e.amount); }));
   const hi = Math.max(0, ...bars), lo = Math.min(0, ...bars), span = hi - lo || 1, H = 110;
 
@@ -1895,7 +1908,7 @@ function ProfitBreakdown({ builds, expenses = [], styles: s, onClose }) {
           <View style={[s.hero, { paddingTop: 16 }]}>
             <Text style={s.heroL}>Net profit</Text>
             <Text style={[s.heroV, { color: profit < 0 ? P.neg : P.text }]}>{money(profit)}</Text>
-            <Meta items={[`${margin.toFixed(1)}% margin`, `${inP.length} build${inP.length === 1 ? '' : 's'} sold`]} styles={s} />
+            <Meta items={[`${margin.toFixed(1)}% margin`, `${inP.length} build${inP.length === 1 ? '' : 's'} sold`, pIn.length ? `${pIn.length} part${pIn.length === 1 ? '' : 's'} sold` : null].filter(Boolean)} styles={s} />
           </View>
 
           <Group styles={s} pad style={{ marginTop: 14, paddingVertical: 16 }}>
@@ -1935,19 +1948,19 @@ function ProfitBreakdown({ builds, expenses = [], styles: s, onClose }) {
           {inP.length > 0 && (
             <Section title="Highlights" styles={s}>
               <Group styles={s} pad>
-                <Line l="Average profit per build" v={money((profit + exp) / inP.length)} styles={s} />
+                <Line l="Average profit per build" v={money(inP.reduce((a, x) => a + x.r.profit, 0) / inP.length)} styles={s} />
                 {best && <Line l={`Best flip: ${best.b.name || 'Untitled build'}`} v={money(best.r.profit)} styles={s} />}
                 {avgDays != null && <Line l="Average days to sell" v={avgDays.toFixed(1)} styles={s} />}
               </Group>
             </Section>
           )}
 
-          {inP.length > 0 && (
+          {inP.length + pIn.length > 0 && (
             <Section title="By platform" styles={s}>
               <Group styles={s}>
                 {Object.entries(
-                  inP.reduce((acc, { b, r }) => {
-                    const k = b.sell?.platform || 'Not set';
+                  [...inP, ...pIn].reduce((acc, { b, p, r }) => {
+                    const k = (b ? b.sell?.platform : p.sale?.platform) || 'Not set';
                     acc[k] = acc[k] || { count: 0, profit: 0 };
                     acc[k].count += 1;
                     acc[k].profit += r.profit;
@@ -1985,6 +1998,22 @@ function ProfitBreakdown({ builds, expenses = [], styles: s, onClose }) {
               </Group>
             )}
           </Section>
+
+          {pIn.length > 0 && (
+            <Section title="Parts sold" detail={String(pIn.length)} styles={s}>
+              <Group styles={s}>
+                {[...pIn].sort((a, b) => b.t - a.t).map(({ p, r, t }) => (
+                  <View key={p.id} style={s.cellTall}>
+                    <View style={s.cellTop}>
+                      <Text style={[s.cellT, { flex: 1 }]} numberOfLines={1}>{p.name || 'Untitled part'}</Text>
+                      <Text style={[s.amount, { color: r.profit < 0 ? P.neg : P.pos }]}>{signed(r.profit)}</Text>
+                    </View>
+                    <Meta items={[t.toLocaleDateString('default', { month: 'short', day: 'numeric' }), p.sale?.platform].filter(Boolean)} styles={s} />
+                  </View>
+                ))}
+              </Group>
+            </Section>
+          )}
         </FormScroll>
       </SafeAreaView>
     </Modal>
@@ -2404,6 +2433,18 @@ function buildCsv(data, range) {
     sales.loss += r.loss;
     sales.profit += r.profit;
   });
+  // Parts sold on their own
+  partSales(data.inventory || [], linkedPartIds(data.builds))
+    .filter((x) => x.t >= from && x.t <= to)
+    .sort((a, b) => a.t - b.t)
+    .forEach(({ p, r, t }) => {
+      rows.push(csvRow([iso(t), '', p.name, p.sale?.platform || '', r.sp.toFixed(2), r.cost.toFixed(2), r.fee.toFixed(2), r.ship.toFixed(2), r.loss.toFixed(2), r.profit.toFixed(2)]));
+      sales.gross += r.sp;
+      sales.cost += r.cost;
+      sales.fee += r.fee;
+      sales.ship += r.ship;
+      sales.profit += r.profit;
+    });
   rows.push(csvRow(['TOTAL', '', '', '', sales.gross.toFixed(2), sales.cost.toFixed(2), sales.fee.toFixed(2), sales.ship.toFixed(2), sales.loss.toFixed(2), sales.profit.toFixed(2)]), '');
 
   rows.push(csvRow(['OPERATING EXPENSES']));
@@ -2629,7 +2670,7 @@ function ExpenseEditor({ rec, builds, dark, styles: s, onSave, onDelete, onClose
   );
 }
 
-function Financials({ builds, expenses = [], onProfit, onExpense, styles: s }) {
+function Financials({ builds, parts = [], expenses = [], onProfit, onExpense, styles: s }) {
   const t = { rev: 0, cost: 0, fees: 0, ship: 0, profit: 0, sold: [], tied: 0, proj: 0 };
   builds.forEach((b) => {
     const r = buildProfit(b);
@@ -2644,6 +2685,14 @@ function Financials({ builds, expenses = [], onProfit, onExpense, styles: s }) {
       t.tied += r.cost;
       if (r.sp > 0) t.proj += r.profit;
     }
+  });
+  const partsSold = partSales(parts, linkedPartIds(builds)).sort((a, b) => b.t - a.t);
+  partsSold.forEach(({ r }) => {
+    t.rev += r.sp;
+    t.cost += r.cost;
+    t.fees += r.fee;
+    t.ship += r.ship;
+    t.profit += r.profit;
   });
 
   const expAll = expenseTotal(expenses, 0, Date.now());
@@ -2663,7 +2712,7 @@ function Financials({ builds, expenses = [], onProfit, onExpense, styles: s }) {
         <Text style={[s.heroV, { color: net < 0 ? P.neg : P.text }]}>{money(net)}</Text>
         <View style={s.statRow}>
           <Stat label="Margin" value={margin.toFixed(1) + '%'} styles={s} />
-          <Stat label="Builds sold" value={`${t.sold.length} of ${builds.length}`} styles={s} />
+          <Stat label={partsSold.length ? 'Sold' : 'Builds sold'} value={partsSold.length ? `${t.sold.length} build${t.sold.length === 1 ? '' : 's'}, ${partsSold.length} part${partsSold.length === 1 ? '' : 's'}` : `${t.sold.length} of ${builds.length}`} styles={s} />
           <Stat label="Revenue" value={money(t.rev)} styles={s} />
         </View>
         <Text style={s.heroLink}>Breakdown by month</Text>
@@ -2730,6 +2779,22 @@ function Financials({ builds, expenses = [], onProfit, onExpense, styles: s }) {
           </Group>
         </Section>
       )}
+
+      {partsSold.length > 0 && (
+        <Section title="Parts sold" action={partsSold.length > 5 ? 'See all' : null} onAction={onProfit} styles={s}>
+          <Group styles={s}>
+            {partsSold.slice(0, 5).map(({ p, r, t: at }) => (
+              <View key={p.id} style={s.cellTall}>
+                <View style={s.cellTop}>
+                  <Text style={[s.cellT, { flex: 1 }]} numberOfLines={1}>{p.name || 'Untitled part'}</Text>
+                  <Text style={[s.amount, { color: r.profit < 0 ? P.neg : P.pos }]}>{signed(r.profit)}</Text>
+                </View>
+                <Meta items={[`Sold ${fmtDate(at)}`, p.sale?.platform].filter(Boolean)} styles={s} />
+              </View>
+            ))}
+          </Group>
+        </Section>
+      )}
     </ScrollView>
   );
 }
@@ -2748,6 +2813,14 @@ function Home({ data, styles: s, goTab, onOpen, onNew, onProfit, onOffer, onExpe
     const d = new Date(b.soldAt || b.id);
     if (d.getFullYear() !== now.getFullYear() || d.getMonth() !== now.getMonth()) return;
     const r = buildProfit(b);
+    rev += r.sp;
+    profit += r.profit;
+    soldCount++;
+  });
+  // Parts sold on their own count too
+  partSales(inv, linkedPartIds(builds)).forEach(({ r, t }) => {
+    const d = new Date(t);
+    if (d.getFullYear() !== now.getFullYear() || d.getMonth() !== now.getMonth()) return;
     rev += r.sp;
     profit += r.profit;
     soldCount++;
@@ -2905,8 +2978,10 @@ const FIELDS = {
   ],
 };
 
-function Editor({ edit, onClose, onSave, onDelete, builds = [], onPutInBuild, suggestFrom, onSaveAndNext, styles: s }) {
+function Editor({ edit, onClose, onSave, onDelete, builds = [], onPutInBuild, onSell, fees, defaultPlatform, suggestFrom, onSaveAndNext, styles: s }) {
   const [rec, setRec] = useState(edit.rec);
+  const [selling, setSelling] = useState(false);
+  const canSell = !!rec.id && ['In Stock', 'Listed'].includes(edit.rec.status || 'In Stock');
   const [nameFocus, setNameFocus] = useState(false);
   const suggestions = nameFocus && suggestFrom ? nameSuggestions(rec.name, suggestFrom.inventory, suggestFrom.builds) : [];
   const useSuggestion = (x) => {
@@ -2991,12 +3066,17 @@ function Editor({ edit, onClose, onSave, onDelete, builds = [], onPutInBuild, su
           )}
           {rec.id && (
             <Group styles={s} style={{ marginTop: 12 }}>
+              {canSell && <Row title="Sell…" tone="link" onPress={() => setSelling(true)} styles={s} />}
               {inStock && <Row title="Put in build…" tone="link" onPress={() => setPicking(true)} styles={s} />}
               <Row title="Delete part" tone="danger" onPress={askDelete} styles={s} />
             </Group>
           )}
         </FormScroll>
       </SafeAreaView>
+      {selling && (
+        <SellPart part={edit.rec} fees={fees} defaultPlatform={defaultPlatform} styles={s} onClose={() => setSelling(false)}
+          onSell={(sale) => { setSelling(false); onSell(edit.rec, sale); }} />
+      )}
       {picking && (
         <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setPicking(false)}>
           <SafeAreaView style={s.root}>
@@ -3028,6 +3108,65 @@ function Editor({ edit, onClose, onSave, onDelete, builds = [], onPutInBuild, su
           </SafeAreaView>
         </Modal>
       )}
+    </Modal>
+  );
+}
+
+// Record a sale of a part on its own. The price is the total for the units sold.
+function SellPart({ part, fees = {}, defaultPlatform = 'Jawa', styles: s, onClose, onSell }) {
+  const have = qtyOf(part);
+  const f0 = fees[defaultPlatform] || {};
+  const [sale, setSale] = useState({ qty: 1, platform: defaultPlatform, price: part.sell_price || '', fee: f0.fee || '', feeType: f0.feeType || '%', shipping: '', at: noon(new Date()) });
+  const [dtext, setDtext] = useState(dateInput(new Date()));
+  const set = (k) => (v) => setSale({ ...sale, [k]: v });
+  const r = partProfit({ ...part, sale });
+  const ok = n(sale.price) > 0;
+  return (
+    <Modal animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+      <SafeAreaView style={s.root}>
+        <SheetHeader title={`Sell ${part.name || 'part'}`} onCancel={onClose} onDone={ok ? () => onSell(sale) : null} doneLabel="Sell" styles={s} />
+        <FormScroll contentContainerStyle={s.sheetBody} keyboardShouldPersistTaps="handled">
+          {have > 1 && (
+            <Field label="How many" hint={`You have ${have}.`} styles={s}>
+              <Segmented options={Array.from({ length: Math.min(have, 6) }, (_, i) => [i + 1, String(i + 1)])} value={sale.qty} onChange={set('qty')} styles={s} />
+            </Field>
+          )}
+          <Field label="Platform" styles={s}>
+            <Select value={sale.platform} options={PLATFORMS.map((p) => ({ key: p, label: p }))} selected={sale.platform}
+              onPick={(k) => { const f = fees[k] || {}; setSale({ ...sale, platform: k, ...(f.fee !== '' && f.fee != null ? { fee: f.fee, feeType: f.feeType || '%' } : {}) }); }} styles={s} />
+          </Field>
+          <Field label={sale.qty > 1 ? `Sold for (all ${sale.qty})` : 'Sold for'} styles={s}>
+            <TextInput style={[s.input, s.num]} placeholder="$0.00" placeholderTextColor={P.faint} keyboardType="decimal-pad" value={String(sale.price)} onChangeText={set('price')} />
+          </Field>
+          <View style={s.fieldRow}>
+            <Field label="Fee" styles={s} style={{ flex: 1.2 }}>
+              <View style={s.fieldRow}>
+                <TextInput style={[s.input, s.num, { flex: 1 }]} placeholder={sale.feeType === '%' ? '0' : '$0.00'} placeholderTextColor={P.faint} keyboardType="decimal-pad" value={String(sale.fee)} onChangeText={set('fee')} />
+                <Select compact value={sale.feeType} options={[{ key: '$', label: 'Dollar amount ($)' }, { key: '%', label: 'Percent of sell price (%)' }]} selected={sale.feeType} onPick={set('feeType')} styles={s} align="right" />
+              </View>
+            </Field>
+            <Field label="Shipping" styles={s} style={{ flex: 1 }}>
+              <TextInput style={[s.input, s.num]} placeholder="$0.00" placeholderTextColor={P.faint} keyboardType="decimal-pad" value={String(sale.shipping)} onChangeText={set('shipping')} />
+            </Field>
+          </View>
+          <Field label="Date sold" styles={s}>
+            {DateTimePicker ? (
+              <DateTimePicker value={new Date(sale.at)} mode="date" display="compact" themeVariant={P === DARK ? 'dark' : 'light'}
+                style={{ alignSelf: 'flex-start' }} onChange={(_, d) => d && setSale({ ...sale, at: noon(d) })} />
+            ) : (
+              <TextInput style={s.input} placeholder="YYYY-MM-DD" placeholderTextColor={P.faint} value={dtext} autoCorrect={false}
+                onChangeText={(v) => { setDtext(v); if (/^\d{4}-\d{2}-\d{2}$/.test(v)) setSale({ ...sale, at: noon(new Date(v + 'T12:00:00')) }); }} />
+            )}
+          </Field>
+          <Group styles={s} pad style={{ marginTop: 12 }}>
+            <Line l="Sold for" v={money(r.sp)} styles={s} />
+            <Line l={`Cost (${sale.qty} × ${money(n(part.buy_price))})`} v={'-' + money(r.cost)} styles={s} />
+            <Line l="Fees and shipping" v={'-' + money(r.fee + r.ship)} styles={s} />
+            <View style={s.hr} />
+            <Line l="Profit" v={money(r.profit)} bold color={r.profit < 0 ? P.neg : P.pos} styles={s} />
+          </Group>
+        </FormScroll>
+      </SafeAreaView>
     </Modal>
   );
 }
