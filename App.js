@@ -29,6 +29,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
 import Svg, { Path } from 'react-native-svg';
 import * as Clipboard from 'expo-clipboard';
+import { snapshotCsv, saveToDrive, EXPORT_NAME } from './lib/export';
 import { linkBuildParts, returnToStock, stockOptionsFor, slotFor, nameSuggestions, partProfit, partSales, linkedPartIds, qtyOf, addedAt, stampStatus, sellUnits } from './lib/inventory';
 
 // Optional packages: if one isn't installed in Snack yet, the app still opens and that feature tells you what to add.
@@ -70,6 +71,8 @@ const CLOUD = Constants?.expoConfig?.extra || {};
 const SYNC_KEY = 'manager-sync';
 const CLOUD_FILE = '/build-manager-data.json';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
+// Asked for only when the user exports: lets the app see the files it creates in their Drive, nothing else
+const EXPORT_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const GOOGLE_OK = !!GoogleSignin && !!CloudLib && !!CLOUD.googleIosClientId && !runningInExpoGo;
 if (GOOGLE_OK) {
   try { GoogleSignin.configure({ iosClientId: CLOUD.googleIosClientId, scopes: [DRIVE_SCOPE] }); } catch (e) {}
@@ -95,6 +98,18 @@ async function cloudPush(d) {
   const savedAt = Date.now();
   await cloudStore().writeFile(CLOUD_FILE, JSON.stringify({ savedAt, data: d }));
   return savedAt;
+}
+// Write a readable copy of everything to one visible file in the user's Drive, replacing the last one
+async function exportToDrive(d) {
+  const user = GoogleSignin.getCurrentUser();
+  if (!(user?.scopes || []).includes(EXPORT_SCOPE)) {
+    const r = await GoogleSignin.addScopes({ scopes: [EXPORT_SCOPE] });
+    if (!r || !(r.data?.scopes || []).includes(EXPORT_SCOPE)) return false;
+  }
+  const body = snapshotCsv(d, { cats: CATS, statusOf, buildProfit, charges, partSales: (inv, builds) => partSales(inv, linkedPartIds(builds)) });
+  const { accessToken } = await GoogleSignin.getTokens();
+  await saveToDrive({ fetch, token: accessToken, name: EXPORT_NAME, body, mimeType: 'text/csv' });
+  return true;
 }
 async function cloudDelete() {
   const store = cloudStore();
@@ -416,6 +431,7 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [cloud, setCloud] = useState(null); // { provider: 'google', id, email }
   const [sync, setSync] = useState({ status: 'idle' });
+  const [exporting, setExporting] = useState(false);
   const dataRef = useRef(data);
   dataRef.current = data;
   const cloudRef = useRef(null);
@@ -574,6 +590,19 @@ export default function App() {
       }
     },
     syncNow: () => reconcile(cloudRef.current),
+    exporting,
+    exportToDrive: async () => {
+      if (exporting) return;
+      setExporting(true);
+      try {
+        if (await exportToDrive(data)) Alert.alert('Exported to Google Drive', `Saved as "${EXPORT_NAME}" in My Drive. Exporting again replaces it.`);
+        else Alert.alert('Drive access needed', 'Allow Build Manager to create its export file in your Google Drive. It can only see files it creates.');
+      } catch (e) {
+        Alert.alert('Could not export to Drive', String(e.message || e));
+      } finally {
+        setExporting(false);
+      }
+    },
     stop: () =>
       Alert.alert('Stop syncing?', 'Your data stays on this phone and the cloud copy is kept. You can turn sync back on any time.', [
         { text: 'Cancel', style: 'cancel' },
@@ -3208,6 +3237,7 @@ function AccountSection({ account: a, styles: s }) {
       <Group styles={s}>
         <Row title={a.email || 'Google Drive'} detail="Saved in your Google Drive" styles={s} />
         <Row title="Sync now" detail={status} tone="link" onPress={a.syncNow} styles={s} />
+        <Row title={a.exporting ? 'Exporting...' : 'Export to Drive'} detail={`Saves "${EXPORT_NAME}" to My Drive, replacing the last export`} tone="link" onPress={a.exportToDrive} styles={s} />
         <Row title="Stop syncing" tone="link" onPress={a.stop} styles={s} />
         <Row title="Delete cloud copy" tone="danger" onPress={a.deleteCloudCopy} styles={s} />
       </Group>
